@@ -308,15 +308,9 @@
       }
     }
   </style>
-  <noscript>
-    <style>.station-section { display: none; }</style>
-  </noscript>
 </head>
 <body>
   <h1>Radio Stats</h1>
-  <noscript>
-    <p class="status-message" style="color: #ff5555;">JavaScript is disabled. This page needs JavaScript to work. Please enable it and reload.</p>
-  </noscript>
   <section class="station-section" id="radio-section">
     <h2>Live radio</h2>
     <div class="station-tabs" id="radio-station-tabs"></div>
@@ -493,7 +487,7 @@
 
       const timing = createElement('div', undefined, 'track-timing');
       timing.append(createElement('div', track.start_time, 'track-time'));
-      if (!isMissing(track.length_seconds)) timing.append(createElement('div', `⌚ ${formatDuration(track.length_seconds, 0, true)}`, 'track-length'));
+      if (!isMissing(track.length_seconds)) timing.append(createElement('div', `${track.length_seconds} sec`, 'track-length'));
 
       const card = createElement('div', undefined, 'track-card');
       card.append(createTrackArt(track.album_art_url), info, timing);
@@ -779,29 +773,12 @@
     let sortHeader = null;
     let sortDirection = 1; // 1 = ascending, -1 = descending
 
-    function formatDuration(totalSeconds, decimalPlaces = 0, verbose = false) {
-      const roundedSeconds = Number(Number(totalSeconds).toFixed(decimalPlaces)); // round first so 59.96s carries up
-    
-      if (!verbose) {
-        const minutes = Math.floor(roundedSeconds / 60);
-        const secondsText = (roundedSeconds - minutes * 60).toFixed(decimalPlaces);
-        const secondsWidth = decimalPlaces > 0 ? decimalPlaces + 3 : 2; // "05.3" or "05"
-        return `${minutes}:${secondsText.padStart(secondsWidth, '0')}`;
-      }
-    
-      const days = Math.floor(roundedSeconds / 86400);
-      const hours = Math.floor((roundedSeconds - days * 86400) / 3600);
-      const minutes = Math.floor((roundedSeconds - days * 86400 - hours * 3600) / 60);
-      const remainingSeconds = roundedSeconds - days * 86400 - hours * 3600 - minutes * 60;
-      const secondsText = remainingSeconds.toFixed(decimalPlaces);
-    
-      const parts = [];
-      if (days > 0) parts.push(`${days}d`);
-      if (hours > 0 || days > 0) parts.push(`${hours}h`);
-      if (minutes > 0 || hours > 0 || days > 0) parts.push(`${minutes}m`);
-      parts.push(`${secondsText}s`);
-    
-      return parts.join(' ');
+    function formatDuration(totalSeconds, decimalPlaces = 0) {
+      const roundedSeconds = Number(Number(totalSeconds).toFixed(decimalPlaces)); // round first so 59.96s carries into the minutes
+      const minutes = Math.floor(roundedSeconds / 60);
+      const secondsText = (roundedSeconds - minutes * 60).toFixed(decimalPlaces);
+      const secondsWidth = decimalPlaces > 0 ? decimalPlaces + 3 : 2; // "05.3" or "05"
+      return `${minutes}:${secondsText.padStart(secondsWidth, '0')}`;
     }
 
     function formatOrdinal(n) {
@@ -1372,7 +1349,6 @@
       if (isEditingUnlocked()) {
         songToolbarElement.append(
           createActionButton('Add song', () => openSongEditor(null)),
-          createActionButton('Radio comparison', () => { location.href = 'radio-comparison.html'; }),
           createActionButton('Lock editing', lockEditing)
         );
       } else {
@@ -1411,7 +1387,6 @@
 
     const RADIO_MAX_RECOVERY_ATTEMPTS = 10; // covers skipping every segment of a longer ad
     const RADIO_AD_SKIP_DELAY_MS = 1000; // blocked ad segments fail instantly, so without a pause the retry loop spins hundreds of times a second
-    //const RADIO_MAX_AD_RELOADS = 5; // how many times to re-request the stream when the playlist only had ad segments left
     const RADIO_MAX_AD_SKIP_DURATION_MS = 3 * 60 * 1000; // give up if nothing but ad segments arrive for this long
     const BLOCK_PRE_ROLL_ADS_STORAGE_KEY = 'blockPreRollAds';
     // Ads and music are served from the same host, so match on the ad path. From your Network tab, ad segments are
@@ -1442,7 +1417,7 @@
     let radioHls = null;
     let radioRecoveryAttempts = 0;
     let radioAdSkipStartedAtMs = null; // when the current run of skipped ad segments began
-    let radioAdReloadCount = 0;
+    let hasJumpedPastPreRoll = false; // true once the start position has been moved past the leading ad segments
     let isRadioPlaying = false;
     let isRadioStreaming = false; // true only while audio is actually coming out, not while connecting
 
@@ -1514,18 +1489,6 @@
         if (Date.now() - radioAdSkipStartedAtMs > RADIO_MAX_AD_SKIP_DURATION_MS) return false;
         radioStatusMessageElement.textContent = `Skipping pre-roll ads... (${Math.round((Date.now() - radioAdSkipStartedAtMs) / 1000)}s)`;
 
-        const lastKnownSegmentNumber = hlsToRecover.levels[data.frag.level]?.details?.endSN;
-        const wasLastKnownSegment = data.frag.sn >= lastKnownSegmentNumber;
-        //if (wasLastKnownSegment && radioAdReloadCount < RADIO_MAX_AD_RELOADS) {
-        if (wasLastKnownSegment) {
-          // Nothing but ads was left in this playlist, so ask for a fresh one instead of waiting at its end.
-          radioAdReloadCount += 1;
-          setTimeout(() => {
-            if (radioHls === hlsToRecover) hlsToRecover.loadSource(activeRadioStation.streamUrl);
-          }, RADIO_AD_SKIP_DELAY_MS);
-          return true;
-        }
-
         const resumePosition = data.frag.start + data.frag.duration;
         setTimeout(() => {
           if (radioHls === hlsToRecover) hlsToRecover.startLoad(resumePosition); // ignore if you stopped or switched station meanwhile
@@ -1545,6 +1508,32 @@
       return true;
     }
 
+    // Runs on every playlist load, but acts only once per Play press. The playlist starts with the pre-roll ad
+    // segments followed by music, so jump to the first fragment after the last ad instead of requesting the ads.
+    // If music has not shown up in the playlist yet, do nothing: hls.js keeps refreshing the playlist and this runs again.
+    function jumpPastPreRollAds(levelDetails) {
+      if (hasJumpedPastPreRoll || isRadioStreaming) return;
+
+      const fragments = levelDetails.fragments;
+      let lastAdFragmentIndex = -1;
+      fragments.forEach((fragment, fragmentIndex) => {
+        if (isAdSegmentUrl(fragment.url)) lastAdFragmentIndex = fragmentIndex;
+      });
+
+      if (lastAdFragmentIndex === -1) { // no pre-roll in this session, nothing to skip
+        hasJumpedPastPreRoll = true;
+        return;
+      }
+
+      const firstMusicFragment = fragments[lastAdFragmentIndex + 1];
+      if (!firstMusicFragment) return; // only ads so far, so wait for the next playlist refresh
+
+      hasJumpedPastPreRoll = true;
+      radioAdSkipStartedAtMs ??= Date.now();
+      console.log(`Jumping past ${lastAdFragmentIndex + 1} pre-roll ad segment(s) to segment ${firstMusicFragment.sn}`);
+      radioHls.startLoad(firstMusicFragment.start);
+    }
+
     // hls.js first: it handles audio-only HLS in every browser with Media Source support.
     // Native HLS is the fallback (iPhones without Media Source support), because some browsers
     // claim native support but fail on audio-only streams.
@@ -1556,6 +1545,7 @@
         if (isPreRollBlockingOn()) hlsConfig.fLoader = createAdBlockingFragmentLoader();
         radioHls = new Hls(hlsConfig);
         radioHls.on(Hls.Events.FRAG_PARSING_METADATA, (event, data) => handleStreamId3(data.samples));
+        if (isPreRollBlockingOn()) radioHls.on(Hls.Events.LEVEL_LOADED, (event, data) => jumpPastPreRollAds(data.details));
         radioHls.on(Hls.Events.ERROR, (event, data) => {
           console.error("HLS.js error:", data.type, data.details, data);
           if (data.fatal && !tryRecoverFromFatalStreamError(data)) {
@@ -1591,7 +1581,7 @@
       isAdBreakAudible = false;
       radioRecoveryAttempts = 0;
       radioAdSkipStartedAtMs = null;
-      radioAdReloadCount = 0;
+      hasJumpedPastPreRoll = false;
       radioStatusMessageElement.textContent = 'Connecting...';
       if (!attachRadioStream(activeRadioStation)) {
         radioStatusMessageElement.textContent = 'This browser cannot play HLS streams.';
@@ -1764,10 +1754,9 @@
       radioAudioElement.addEventListener('playing', () => {
         radioRecoveryAttempts = 0; // audio is flowing again, so give the next problem a fresh set of attempts
         if (radioAdSkipStartedAtMs !== null) {
-          console.log(`Music started ${((Date.now() - radioAdSkipStartedAtMs) / 1000).toFixed(1)}s after the first skipped ad segment (${radioAdReloadCount} reloads)`);
+          console.log(`Music started ${((Date.now() - radioAdSkipStartedAtMs) / 1000).toFixed(1)}s after pre-roll skipping began`);
         }
         radioAdSkipStartedAtMs = null;
-        radioAdReloadCount = 0;
         radioStatusMessageElement.textContent = '';
         setRadioStreaming(true);
       });
