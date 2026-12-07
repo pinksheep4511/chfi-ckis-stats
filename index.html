@@ -1417,7 +1417,6 @@
     let radioHls = null;
     let radioRecoveryAttempts = 0;
     let radioAdSkipStartedAtMs = null; // when the current run of skipped ad segments began
-    let hasJumpedPastPreRoll = false; // true once the start position has been moved past the leading ad segments
     let isRadioPlaying = false;
     let isRadioStreaming = false; // true only while audio is actually coming out, not while connecting
 
@@ -1481,6 +1480,11 @@
 
     // Returns true if it started a recovery, false if it gave up so the caller can show the error.
     function tryRecoverFromFatalStreamError(data) {
+      const playlistErrorDetails = [
+        Hls.ErrorDetails.MANIFEST_LOAD_ERROR, Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT,
+        Hls.ErrorDetails.LEVEL_LOAD_ERROR, Hls.ErrorDetails.LEVEL_LOAD_TIMEOUT,
+      ];
+      if (playlistErrorDetails.includes(data.details)) return false; // retrying can't help, so show the error now
       const hlsToRecover = radioHls;
       const isAdSegmentError = data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR && data.frag && isAdSegmentUrl(data.frag.url);
 
@@ -1489,10 +1493,16 @@
         if (Date.now() - radioAdSkipStartedAtMs > RADIO_MAX_AD_SKIP_DURATION_MS) return false;
         radioStatusMessageElement.textContent = `Skipping pre-roll ads... (${Math.round((Date.now() - radioAdSkipStartedAtMs) / 1000)}s)`;
 
-        const resumePosition = data.frag.start + data.frag.duration;
+        // Resume at the first music segment after this ad, so the rest of the ad is never requested.
+        // If the playlist has no music yet (only ads so far), resume after this segment and wait, as before.
+        const fragments = hlsToRecover.levels[data.frag.level]?.details?.fragments ?? [];
+        const firstMusicFragment = fragments.find((fragment) => fragment.sn > data.frag.sn && !isAdSegmentUrl(fragment.url));
+        const resumePosition = firstMusicFragment ? firstMusicFragment.start : data.frag.start + data.frag.duration;
+        const resumeDelayMs = firstMusicFragment ? 0 : RADIO_AD_SKIP_DELAY_MS; // the delay only exists to stop a retry spin, and jumping past the ads can't spin
+        if (firstMusicFragment) console.log(`Skipping to music at segment ${firstMusicFragment.sn} (ad segment ${data.frag.sn} was blocked)`);
         setTimeout(() => {
           if (radioHls === hlsToRecover) hlsToRecover.startLoad(resumePosition); // ignore if you stopped or switched station meanwhile
-        }, RADIO_AD_SKIP_DELAY_MS);
+        }, resumeDelayMs);
         return true;
       }
 
@@ -1508,32 +1518,6 @@
       return true;
     }
 
-    // Runs on every playlist load, but acts only once per Play press. The playlist starts with the pre-roll ad
-    // segments followed by music, so jump to the first fragment after the last ad instead of requesting the ads.
-    // If music has not shown up in the playlist yet, do nothing: hls.js keeps refreshing the playlist and this runs again.
-    function jumpPastPreRollAds(levelDetails) {
-      if (hasJumpedPastPreRoll || isRadioStreaming) return;
-
-      const fragments = levelDetails.fragments;
-      let lastAdFragmentIndex = -1;
-      fragments.forEach((fragment, fragmentIndex) => {
-        if (isAdSegmentUrl(fragment.url)) lastAdFragmentIndex = fragmentIndex;
-      });
-
-      if (lastAdFragmentIndex === -1) { // no pre-roll in this session, nothing to skip
-        hasJumpedPastPreRoll = true;
-        return;
-      }
-
-      const firstMusicFragment = fragments[lastAdFragmentIndex + 1];
-      if (!firstMusicFragment) return; // only ads so far, so wait for the next playlist refresh
-
-      hasJumpedPastPreRoll = true;
-      radioAdSkipStartedAtMs ??= Date.now();
-      console.log(`Jumping past ${lastAdFragmentIndex + 1} pre-roll ad segment(s) to segment ${firstMusicFragment.sn}`);
-      radioHls.startLoad(firstMusicFragment.start);
-    }
-
     // hls.js first: it handles audio-only HLS in every browser with Media Source support.
     // Native HLS is the fallback (iPhones without Media Source support), because some browsers
     // claim native support but fail on audio-only streams.
@@ -1545,11 +1529,10 @@
         if (isPreRollBlockingOn()) hlsConfig.fLoader = createAdBlockingFragmentLoader();
         radioHls = new Hls(hlsConfig);
         radioHls.on(Hls.Events.FRAG_PARSING_METADATA, (event, data) => handleStreamId3(data.samples));
-        if (isPreRollBlockingOn()) radioHls.on(Hls.Events.LEVEL_LOADED, (event, data) => jumpPastPreRollAds(data.details));
         radioHls.on(Hls.Events.ERROR, (event, data) => {
           console.error("HLS.js error:", data.type, data.details, data);
           if (data.fatal && !tryRecoverFromFatalStreamError(data)) {
-            handleRadioFailure(`Stream error: ${data.details}. Try disabling your ad blockers or turning off the "Block pre-roll ads" option, as they may be causing streaming issues.`);
+            handleRadioFailure(describeStreamFailure(data));
           }
         });
         radioHls.loadSource(station.streamUrl);
@@ -1569,6 +1552,13 @@
       return false;
     }
 
+    function describeStreamFailure(data) {
+      if (!navigator.onLine) return 'You appear to be offline. Check your connection, then press Play.';
+      if (data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR || data.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT) {
+        return 'Could not reach the radio stream. Check your connection, then press Play.';
+      }
+      return `Stream error: ${data.details}. Try disabling your ad blockers or turning off the "Block pre-roll ads" option, as they may be causing streaming issues.`;
+    }
 
     function handleRadioFailure(message) {
       stopRadio();
@@ -1581,8 +1571,12 @@
       isAdBreakAudible = false;
       radioRecoveryAttempts = 0;
       radioAdSkipStartedAtMs = null;
-      hasJumpedPastPreRoll = false;
       radioStatusMessageElement.textContent = 'Connecting...';
+      if (!navigator.onLine) {
+        setRadioPlaying(false);
+        radioStatusMessageElement.textContent = 'You appear to be offline. Check your connection, then press Play.';
+        return;
+      }
       if (!attachRadioStream(activeRadioStation)) {
         radioStatusMessageElement.textContent = 'This browser cannot play HLS streams.';
         return;
