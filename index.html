@@ -1414,6 +1414,7 @@
     const AD_SEGMENT_URL_PATTERN = /\/hls\/ads\/|adswizz\.com/;
     const BLOCKED_AD_SEGMENT_RESPONSE = { code: 403, text: 'Blocked by the pre-roll ad switch' }; // 4xx is never retried by hls.js
     const RADIO_RECOVERY_DELAY_MS = 2000;
+    const HTTP_SERVER_ERROR_MIN_STATUS = 500; // 5xx means the stream server failed, not the listener
     const RADIO_STALL_CHECK_INTERVAL_MS = 2000;
     const RADIO_STALL_RESTART_AFTER_MS = 8000; // audio position hasn't moved this long after music started
     const RADIO_MAX_STALL_RESTARTS = 3; // then show an error instead of restarting forever
@@ -1520,7 +1521,7 @@
         Hls.ErrorDetails.MANIFEST_LOAD_ERROR, Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT,
         Hls.ErrorDetails.LEVEL_LOAD_ERROR, Hls.ErrorDetails.LEVEL_LOAD_TIMEOUT,
       ];
-      if (playlistErrorDetails.includes(data.details)) return false; // retrying can't help (offline or server down), so show the error now
+      if (playlistErrorDetails.includes(data.details) && !isStreamServerError(data)) return false; // offline or blocked, retrying can't help
 
       if (isAdSegmentError) { // blocked by the switch or by an ad blocker
         isAdBreakBlocked = true;
@@ -1628,7 +1629,13 @@
       return false;
     }
 
+    function isStreamServerError(data) {
+      const statusCode = data.response?.code;
+      return Number.isFinite(statusCode) && statusCode >= HTTP_SERVER_ERROR_MIN_STATUS;
+    }
+
     function describeStreamFailure(data) {
+      if (isStreamServerError(data)) return `The radio server is having problems (error ${data.response.code}). This isn't caused by your connection or ad blocker. Wait a moment, then press Play.`;
       if (isBlockedAdSegmentError(data)) return 'The ad break is still running and ads are blocked, so there is no music yet. Press Play to try again, or turn off "Block pre-roll ads".';
       if (!navigator.onLine) return 'You appear to be offline. Check your connection, then press Play.';
       if (data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR || data.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT) {
