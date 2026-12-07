@@ -1406,7 +1406,7 @@
     const RADIO_MAX_RECOVERY_ATTEMPTS = 10; // covers skipping every segment of a longer ad
     const RADIO_AD_SKIP_DELAY_MS = 1000; // blocked ad segments fail instantly, so without a pause the retry loop spins hundreds of times a second
     const RADIO_AD_SKIP_STATUS_REFRESH_MS = 1000;
-    const RADIO_MAX_AD_RELOADS = 5; // how many times to re-request the stream when the playlist only has ad segments left
+    //const RADIO_MAX_AD_RELOADS = 5; // how many times to re-request the stream when the playlist only has ad segments left
     const RADIO_MAX_AD_SKIP_DURATION_MS = 3 * 60 * 1000; // give up if nothing but ad segments arrive for this long
     const BLOCK_PRE_ROLL_ADS_STORAGE_KEY = 'blockPreRollAds';
     // Ads and music are served from the same host, so match on the ad path. From your Network tab, ad segments are
@@ -1543,9 +1543,11 @@
 
         // Ads only so far. If this was the last listed segment, ask for a fresh playlist instead of waiting at the end of this one.
         const wasLastKnownSegment = data.frag.sn >= hlsToRecover.levels[data.frag.level]?.details?.endSN;
-        if (wasLastKnownSegment && radioAdReloadCount < RADIO_MAX_AD_RELOADS) {
+        //if (wasLastKnownSegment && radioAdReloadCount < RADIO_MAX_AD_RELOADS) {
+        if (wasLastKnownSegment) {
           radioAdReloadCount += 1;
-          console.log(`No music after ad segment ${data.frag.sn} (playlist ends at ${hlsToRecover.levels[data.frag.level]?.details?.endSN}), reloading stream (${radioAdReloadCount}/${RADIO_MAX_AD_RELOADS})`);
+          //console.log(`No music after ad segment ${data.frag.sn} (playlist ends at ${hlsToRecover.levels[data.frag.level]?.details?.endSN}), reloading stream (${radioAdReloadCount}/${RADIO_MAX_AD_RELOADS})`);
+          console.log(`No music after ad segment ${data.frag.sn} (playlist ends at ${hlsToRecover.levels[data.frag.level]?.details?.endSN}), reloading stream (${radioAdReloadCount} reload(s))`);
           setTimeout(() => {
             if (radioHls === hlsToRecover) hlsToRecover.loadSource(activeRadioStation.streamUrl);
           }, RADIO_AD_SKIP_DELAY_MS);
