@@ -223,6 +223,51 @@
     .song-stats-table th { cursor: default; }
     .song-stats-table th:hover { text-decoration: none; }
 
+    /* Song list charts */
+    #songs-charts-panel { margin-bottom: 16px; }
+    #charts-content { margin-top: 12px; }
+    .chart-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 12px; }
+    .chart-control { display: flex; flex-direction: column; gap: 4px; }
+    .chart-control select,
+    .chart-control input[type="number"] {
+      padding: 6px 8px;
+      background: var(--background);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: inherit;
+      font-size: 0.95rem;
+    }
+    .chart-control input[type="number"] { width: 110px; }
+    .chart-checkbox { flex-direction: row; align-items: center; gap: 8px; padding-bottom: 6px; color: var(--text-muted); cursor: pointer; }
+    .chart-checkbox input { width: 18px; height: 18px; accent-color: var(--accent); }
+    .chart-canvas { position: relative; min-width: 560px; }
+    .chart-svg { display: block; width: 100%; height: auto; }
+    .chart-grid-line { stroke: var(--border); }
+    .chart-axis-line { stroke: var(--text-muted); }
+    .chart-tick-label, .chart-axis-title { fill: var(--text-muted); font-size: 12px; }
+    .chart-bar { fill: var(--accent); opacity: 0.85; }
+    .chart-hit-area { fill: transparent; }
+    .chart-bin-hit-area:hover { fill: var(--accent); fill-opacity: 0.15; }
+    .chart-point { fill: var(--accent); fill-opacity: 0.6; }
+    .chart-point.highlighted { fill-opacity: 1; stroke: var(--text); stroke-width: 2; }
+    .chart-line { fill: none; stroke: var(--accent); stroke-width: 2; }
+    .chart-regression-line { stroke: var(--editing-color); stroke-width: 2; stroke-dasharray: 6 4; }
+    .chart-crosshair { stroke: var(--text-muted); stroke-dasharray: 3 3; }
+    .chart-cursor-dot { fill: var(--accent); stroke: var(--text); stroke-width: 2; }
+    .chart-tooltip {
+      position: absolute;
+      padding: 6px 10px;
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      border-radius: 8px;
+      font-size: 0.85rem;
+      white-space: nowrap;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .chart-summary { margin-top: 8px; color: var(--text-muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+
     /* Song editing */
     .song-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
     .song-toolbar:empty { display: none; }
@@ -350,6 +395,17 @@
       <div id="songs-stats-panel" hidden>
         <div class="station-tabs" id="songs-duration-toggle"></div>
         <div class="table-wrapper"><table class="song-stats-table" id="songs-stats-table"></table></div>
+      </div>
+      <div id="songs-charts-panel" hidden>
+        <button class="section-toggle" id="charts-toggle" aria-expanded="false" aria-controls="charts-content">
+          <span>Charts</span>
+          <span class="section-toggle-icon" aria-hidden="true">+</span>
+        </button>
+        <div id="charts-content" hidden>
+          <div class="station-tabs" id="chart-type-tabs"></div>
+          <div class="chart-controls" id="chart-controls"></div>
+          <div id="chart-container"></div>
+        </div>
       </div>
       <div class="table-wrapper"><table id="songs-table"></table></div>
     </div>
@@ -699,11 +755,17 @@
     const songsToggleElement = document.getElementById('songs-toggle');
     const songsContentElement = document.getElementById('songs-content');
 
+    // Returns true if the section was just opened.
+    function toggleCollapsibleSection(toggleElement, contentElement) {
+      const willOpen = contentElement.hidden;
+      contentElement.hidden = !willOpen;
+      toggleElement.setAttribute('aria-expanded', String(willOpen));
+      toggleElement.querySelector('.section-toggle-icon').textContent = willOpen ? '-' : '+';
+      return willOpen;
+    }
+
     function toggleSongsSection() {
-      const willOpen = songsContentElement.hidden;
-      songsContentElement.hidden = !willOpen;
-      songsToggleElement.setAttribute('aria-expanded', String(willOpen));
-      songsToggleElement.querySelector('.section-toggle-icon').textContent = willOpen ? '-' : '+';
+      toggleCollapsibleSection(songsToggleElement, songsContentElement);
     }
 
     function updateSongListsVisibility() {
@@ -934,6 +996,7 @@
     function renderSongList() {
       renderTable();
       renderSongStats();
+      renderSongCharts();
     }
 
     // ---------- Song list stats ----------
@@ -984,9 +1047,9 @@
     function buildSongMetrics(station) {
       const durationHeader = useStationDuration ? getStationDurationHeader(station) : BASE_DURATION_HEADER;
       return [
-        { label: 'Note count', type: 'number', baseDecimalPlaces: 0, getValue: (song) => song[NOTE_COUNT_HEADER] },
-        { label: 'Duration', type: 'duration', baseDecimalPlaces: 0, getValue: (song) => song[durationHeader] },
-        { label: 'Notes/sec', type: 'rate', baseDecimalPlaces: 2, getValue: (song) => getNotesPerSecond(song, durationHeader) },
+        { key: 'noteCount', label: 'Note count', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: 10000 }, getValue: (song) => song[NOTE_COUNT_HEADER] },
+        { key: 'duration', label: 'Duration', type: 'duration', baseDecimalPlaces: 0, limits: { min: 0, max: 600 }, getValue: (song) => song[durationHeader] },
+        { key: 'notesPerSecond', label: 'Notes/sec', type: 'rate', baseDecimalPlaces: 2, limits: { min: 0, max: 100 }, getValue: (song) => getNotesPerSecond(song, durationHeader) },
       ];
     }
 
@@ -1043,6 +1106,813 @@
         songsDurationToggleElement.appendChild(button);
       });
       markActiveDurationMode();
+    }
+
+    // ---------- Song list charts ----------
+
+    const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+    const CHART_WIDTH = 640;
+    const CHART_HEIGHT = 360;
+    const CHART_MARGIN = { top: 16, right: 24, bottom: 52, left: 80 };
+    const CHART_PLOT_AREA = {
+      left: CHART_MARGIN.left,
+      right: CHART_WIDTH - CHART_MARGIN.right,
+      top: CHART_MARGIN.top,
+      bottom: CHART_HEIGHT - CHART_MARGIN.bottom,
+    };
+    const CHART_TARGET_TICK_COUNT = 6;
+    const CHART_POINT_RADIUS = 4;
+    const CHART_CLIP_PATH_ID = 'chart-plot-clip';
+    const CHART_TOOLTIP_OFFSET_PX = 12;
+    const HISTOGRAM_MIN_BIN_COUNT = 5;
+    const HISTOGRAM_MAX_BIN_COUNT = 60;
+    const HISTOGRAM_DEFAULT_BIN_COUNT = 12;
+    const PERCENTILE_MAX = 100;
+
+    const CHART_TYPE_OPTIONS = [
+      { key: 'histogram', label: 'Histogram' },
+      { key: 'scatterplot', label: 'Scatterplot' },
+      { key: 'percentile', label: 'Percentile plot' },
+    ];
+    const PERCENTILE_AXIS_OPTIONS = [
+      { key: 'horizontal', label: 'Horizontal' },
+      { key: 'vertical', label: 'Vertical' },
+    ];
+    // Range limits for BPM and the 0-100 attributes. The first three variables get theirs in buildSongMetrics.
+    const SONG_ATTRIBUTE_CHART_VARIABLES = [
+      { key: 'bpm', label: 'BPM', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: 1000 }, getValue: (song) => song.bpm },
+      { key: 'energy', label: 'Energy', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: MAX_METER_VALUE }, getValue: (song) => song.energy },
+      { key: 'danceability', label: 'Danceability', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: MAX_METER_VALUE }, getValue: (song) => song.danceability },
+      { key: 'happiness', label: 'Happiness', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: MAX_METER_VALUE }, getValue: (song) => song.happiness },
+    ];
+
+    // rangeMin/rangeMax = null means "auto" (the data's own min/max).
+    const chartState = {
+      chartType: 'histogram',
+      histogram: { variableKey: 'noteCount', binCount: HISTOGRAM_DEFAULT_BIN_COUNT, rangeMin: null, rangeMax: null },
+      scatterplot: { xVariableKey: 'duration', yVariableKey: 'noteCount', showRegression: false },
+      percentile: { variableKey: 'noteCount', percentileAxis: 'horizontal' },
+    };
+
+    const songsChartsPanelElement = document.getElementById('songs-charts-panel');
+    const chartsToggleElement = document.getElementById('charts-toggle');
+    const chartsContentElement = document.getElementById('charts-content');
+    const chartTypeTabsElement = document.getElementById('chart-type-tabs');
+    const chartControlsElement = document.getElementById('chart-controls');
+    const chartContainerElement = document.getElementById('chart-container');
+
+    function buildChartVariables(station) {
+      return [...buildSongMetrics(station), ...SONG_ATTRIBUTE_CHART_VARIABLES];
+    }
+
+    function getChartVariable(variables, variableKey) {
+      return variables.find((variable) => variable.key === variableKey);
+    }
+
+    function collectChartValues(songs, variable) {
+      return songs.map((song) => variable.getValue(song)).filter(Number.isFinite);
+    }
+
+    function formatChartValue(variable, value, extraDecimalPlaces = 0) {
+      return formatStatValue(variable, { extraDecimalPlaces }, value);
+    }
+
+    function buildAxisTitle(variable) {
+      return variable.type === 'duration' ? `${variable.label} (m:ss)` : variable.label;
+    }
+
+    function buildSongNameText(song) {
+      return `${song.name} - ${song.artist}`;
+    }
+
+    // ----- Math helpers -----
+
+    function createLinearScale(domainMin, domainMax, rangeStart, rangeEnd) {
+      const scale = (value) => rangeStart + ((value - domainMin) / (domainMax - domainMin)) * (rangeEnd - rangeStart);
+      scale.invert = (pixel) => domainMin + ((pixel - rangeStart) / (rangeEnd - rangeStart)) * (domainMax - domainMin);
+      return scale;
+    }
+
+    function buildPaddedDomain(values, paddingFraction = 0.05) {
+      const minValue = Math.min(...values);
+      const maxValue = Math.max(...values);
+      const padding = (maxValue - minValue) * paddingFraction || 1; // || 1 handles all-identical values
+      return {
+        min: minValue >= 0 ? Math.max(0, minValue - padding) : minValue - padding, // don't pad below zero for non-negative data
+        max: maxValue + padding,
+      };
+    }
+
+    function buildNiceTicks(minValue, maxValue, targetCount = CHART_TARGET_TICK_COUNT) {
+      const roughStep = (maxValue - minValue) / targetCount;
+      const magnitude = 10 ** Math.floor(Math.log10(roughStep));
+      const normalizedStep = roughStep / magnitude;
+      const niceMultiplier = normalizedStep <= 1 ? 1 : normalizedStep <= 2 ? 2 : normalizedStep <= 5 ? 5 : 10;
+      const step = niceMultiplier * magnitude;
+
+      const ticks = [];
+      for (let tickIndex = Math.ceil(minValue / step); tickIndex * step <= maxValue + step * 1e-9; tickIndex++) {
+        ticks.push(Number((tickIndex * step).toFixed(10))); // multiply instead of adding, so rounding errors don't build up
+      }
+      return ticks;
+    }
+
+    function countDecimalPlaces(number) {
+      return String(number).split('.')[1]?.length ?? 0;
+    }
+
+    function calculateLinearRegression(points) {
+      if (points.length < 2) return null;
+      const meanX = getMean(points.map((point) => point.x));
+      const meanY = getMean(points.map((point) => point.y));
+
+      let sumSquaresX = 0;
+      let sumSquaresY = 0;
+      let sumProducts = 0;
+      points.forEach((point) => {
+        sumSquaresX += (point.x - meanX) ** 2;
+        sumSquaresY += (point.y - meanY) ** 2;
+        sumProducts += (point.x - meanX) * (point.y - meanY);
+      });
+      if (sumSquaresX === 0) return null; // all x values identical, so no line can be fitted
+
+      const slope = sumProducts / sumSquaresX;
+      const residualSumSquares = Math.max(0, sumSquaresY - slope * sumProducts);
+      return {
+        slope,
+        intercept: meanY - slope * meanX,
+        rSquared: sumSquaresY === 0 ? NaN : (sumProducts ** 2) / (sumSquaresX * sumSquaresY),
+        residualStandardDeviation: points.length > 2 ? Math.sqrt(residualSumSquares / (points.length - 2)) : NaN,
+      };
+    }
+
+    // Shape-preserving end slope (same formula as MATLAB/SciPy pchip).
+    function calculatePchipEndSlope(firstWidth, secondWidth, firstSecantSlope, secondSecantSlope) {
+      const slope = ((2 * firstWidth + secondWidth) * firstSecantSlope - firstWidth * secondSecantSlope) / (firstWidth + secondWidth);
+      if (Math.sign(slope) !== Math.sign(firstSecantSlope)) return 0;
+      if (Math.sign(firstSecantSlope) !== Math.sign(secondSecantSlope) && Math.abs(slope) > 3 * Math.abs(firstSecantSlope)) {
+        return 3 * firstSecantSlope;
+      }
+      return slope;
+    }
+
+    // xValues must be strictly increasing. Returns the curve's slope at each point.
+    function calculatePchipSlopes(xValues, yValues) {
+      const pointCount = xValues.length;
+      const widths = [];
+      const secantSlopes = [];
+      for (let index = 0; index < pointCount - 1; index++) {
+        widths.push(xValues[index + 1] - xValues[index]);
+        secantSlopes.push((yValues[index + 1] - yValues[index]) / widths[index]);
+      }
+      if (pointCount === 2) return [secantSlopes[0], secantSlopes[0]];
+
+      const slopes = new Array(pointCount);
+      for (let index = 1; index < pointCount - 1; index++) {
+        const previousSecant = secantSlopes[index - 1];
+        const nextSecant = secantSlopes[index];
+        if (previousSecant * nextSecant <= 0) {
+          slopes[index] = 0; // flat or direction change, so no overshoot
+        } else {
+          const previousWeight = 2 * widths[index] + widths[index - 1];
+          const nextWeight = widths[index] + 2 * widths[index - 1];
+          slopes[index] = (previousWeight + nextWeight) / (previousWeight / previousSecant + nextWeight / nextSecant);
+        }
+      }
+      slopes[0] = calculatePchipEndSlope(widths[0], widths[1], secantSlopes[0], secantSlopes[1]);
+      slopes[pointCount - 1] = calculatePchipEndSlope(
+        widths[pointCount - 2], widths[pointCount - 3], secantSlopes[pointCount - 2], secantSlopes[pointCount - 3]
+      );
+      return slopes;
+    }
+
+    // Evaluates the PCHIP curve at x (a cubic Hermite segment between the two surrounding points).
+    function evaluatePchipCurve(xValues, yValues, slopes, x) {
+      const segmentIndex = Math.max(0, Math.min(xValues.length - 2, xValues.findLastIndex((xValue) => xValue <= x)));
+      const width = xValues[segmentIndex + 1] - xValues[segmentIndex];
+      const t = (x - xValues[segmentIndex]) / width;
+      const tSquared = t * t;
+      const tCubed = tSquared * t;
+      return (
+        (2 * tCubed - 3 * tSquared + 1) * yValues[segmentIndex] +
+        (tCubed - 2 * tSquared + t) * width * slopes[segmentIndex] +
+        (-2 * tCubed + 3 * tSquared) * yValues[segmentIndex + 1] +
+        (tCubed - tSquared) * width * slopes[segmentIndex + 1]
+      );
+    }
+
+    // Each PCHIP segment is a cubic Hermite curve, which is exactly a cubic Bezier with these control points.
+    // mapToPixel turns (x, y) data into pixels, so the same code works with either axis orientation.
+    function buildPchipPathData(xValues, yValues, slopes, mapToPixel) {
+      const start = mapToPixel(xValues[0], yValues[0]);
+      const pathParts = [`M ${start.pixelX} ${start.pixelY}`];
+      for (let index = 0; index < xValues.length - 1; index++) {
+        const width = xValues[index + 1] - xValues[index];
+        const firstControl = mapToPixel(xValues[index] + width / 3, yValues[index] + (slopes[index] * width) / 3);
+        const secondControl = mapToPixel(xValues[index + 1] - width / 3, yValues[index + 1] - (slopes[index + 1] * width) / 3);
+        const end = mapToPixel(xValues[index + 1], yValues[index + 1]);
+        pathParts.push(`C ${firstControl.pixelX} ${firstControl.pixelY}, ${secondControl.pixelX} ${secondControl.pixelY}, ${end.pixelX} ${end.pixelY}`);
+      }
+      return pathParts.join(' ');
+    }
+
+    function formatRegressionNumber(value) {
+      return Number.isFinite(value) ? String(Number(value.toPrecision(4))) : EMPTY_CELL_TEXT;
+    }
+
+    // ----- SVG and tooltip helpers -----
+
+    function createSvgElement(tagName, attributes = {}, className) {
+      const element = document.createElementNS(SVG_NAMESPACE, tagName);
+      Object.entries(attributes).forEach(([name, value]) => element.setAttribute(name, value));
+      if (className) element.setAttribute('class', className);
+      return element;
+    }
+
+    function createSvgText(text, attributes, className) {
+      const element = createSvgElement('text', attributes, className);
+      element.textContent = text;
+      return element;
+    }
+
+    function createChartMessage(text) {
+      return createElement('div', text, 'status-message');
+    }
+
+    function createChartCanvas(svg) {
+      const canvasElement = createElement('div', undefined, 'chart-canvas');
+      const tooltipElement = createElement('div', undefined, 'chart-tooltip');
+      tooltipElement.hidden = true;
+      canvasElement.append(svg, tooltipElement);
+      return { canvasElement, tooltipElement };
+    }
+
+    function createChartBlock(canvasElement, summaryText) {
+      const scrollContainer = createElement('div', undefined, 'table-wrapper');
+      scrollContainer.appendChild(canvasElement);
+      const block = createElement('div');
+      block.appendChild(scrollContainer);
+      if (summaryText) block.appendChild(createElement('div', summaryText, 'chart-summary'));
+      return block;
+    }
+
+    function showChartTooltip(tooltipElement, canvasElement, pointerEvent, lines) {
+      tooltipElement.replaceChildren(...lines.map((line) => createElement('div', line)));
+      tooltipElement.hidden = false;
+
+      const canvasRectangle = canvasElement.getBoundingClientRect();
+      const cursorLeft = pointerEvent.clientX - canvasRectangle.left;
+      const cursorTop = pointerEvent.clientY - canvasRectangle.top;
+      const isOnRightSide = cursorLeft > canvasRectangle.width * 0.6;
+      const isOnLowerSide = cursorTop > canvasRectangle.height * 0.6;
+      tooltipElement.style.left = `${cursorLeft}px`;
+      tooltipElement.style.top = `${cursorTop}px`;
+      tooltipElement.style.transform =
+        `translate(${isOnRightSide ? `calc(-100% - ${CHART_TOOLTIP_OFFSET_PX}px)` : `${CHART_TOOLTIP_OFFSET_PX}px`}, ` +
+        `${isOnLowerSide ? `calc(-100% - ${CHART_TOOLTIP_OFFSET_PX}px)` : `${CHART_TOOLTIP_OFFSET_PX}px`})`;
+    }
+
+    function hideChartTooltip(tooltipElement) {
+      tooltipElement.hidden = true;
+    }
+
+    // Converts the mouse position to chart (viewBox) coordinates, whatever size the chart is shown at.
+    function getSvgPointerPosition(svg, pointerEvent) {
+      const svgRectangle = svg.getBoundingClientRect();
+      return {
+        x: ((pointerEvent.clientX - svgRectangle.left) * CHART_WIDTH) / svgRectangle.width,
+        y: ((pointerEvent.clientY - svgRectangle.top) * CHART_HEIGHT) / svgRectangle.height,
+      };
+    }
+
+    function findNearestPixelPoint(pixelPoints, cursor) {
+      return pixelPoints.reduce((nearest, point) => {
+        const distance = (point.pixelX - cursor.x) ** 2 + (point.pixelY - cursor.y) ** 2;
+        return distance < nearest.distance ? { point, distance } : nearest;
+      }, { point: null, distance: Infinity }).point;
+    }
+
+    // Adds an invisible layer over the plot area. pixelPoints need pixelX and pixelY.
+    // onHoverChange(nearestPoint, cursor) runs on every move, and with (null, null) when the mouse leaves.
+    function attachPlotHover({
+      svg, canvasElement, tooltipElement, pixelPoints, getTooltipLines, onHoverChange,
+      findHoverPoint = (cursor) => findNearestPixelPoint(pixelPoints, cursor),
+    }) {
+      const { left, right, top, bottom } = CHART_PLOT_AREA;
+      const hoverLayer = createSvgElement('rect', { x: left, y: top, width: right - left, height: bottom - top }, 'chart-hit-area');
+      hoverLayer.addEventListener('pointermove', (pointerEvent) => {
+        const cursor = getSvgPointerPosition(svg, pointerEvent);
+        const nearestPoint = findHoverPoint(cursor);
+        onHoverChange(nearestPoint, cursor);
+        showChartTooltip(tooltipElement, canvasElement, pointerEvent, getTooltipLines(nearestPoint, cursor));
+      });
+      hoverLayer.addEventListener('pointerleave', () => {
+        onHoverChange(null, null);
+        hideChartTooltip(tooltipElement);
+      });
+      svg.appendChild(hoverLayer); // added last, so it sits on top
+    }
+
+    // ----- Axes -----
+
+    // An axis is { title, domain: { min, max }, ticks, formatTick }.
+    function buildVariableAxis(variable, domain) {
+      const ticks = buildNiceTicks(domain.min, domain.max);
+      const tickDecimalPlaces = Math.max(0, ...ticks.map(countDecimalPlaces));
+      const extraDecimalPlaces = Math.max(0, tickDecimalPlaces - variable.baseDecimalPlaces);
+      return {
+        title: buildAxisTitle(variable),
+        domain,
+        ticks,
+        formatTick: (tick) => formatChartValue(variable, tick, extraDecimalPlaces),
+      };
+    }
+
+    function createChartFrame(horizontalAxis, verticalAxis) {
+      const { left, right, top, bottom } = CHART_PLOT_AREA;
+      const xScale = createLinearScale(horizontalAxis.domain.min, horizontalAxis.domain.max, left, right);
+      const yScale = createLinearScale(verticalAxis.domain.min, verticalAxis.domain.max, bottom, top);
+      const svg = createSvgElement('svg', { viewBox: `0 0 ${CHART_WIDTH} ${CHART_HEIGHT}` }, 'chart-svg');
+
+      const clipPath = createSvgElement('clipPath', { id: CHART_CLIP_PATH_ID });
+      clipPath.appendChild(createSvgElement('rect', { x: left, y: top, width: right - left, height: bottom - top }));
+      svg.appendChild(clipPath);
+
+      verticalAxis.ticks.forEach((tick) => {
+        const tickY = yScale(tick);
+        svg.append(
+          createSvgElement('line', { x1: left, x2: right, y1: tickY, y2: tickY }, 'chart-grid-line'),
+          createSvgText(verticalAxis.formatTick(tick), { x: left - 8, y: tickY + 4, 'text-anchor': 'end' }, 'chart-tick-label')
+        );
+      });
+      horizontalAxis.ticks.forEach((tick) => {
+        const tickX = xScale(tick);
+        svg.append(
+          createSvgElement('line', { x1: tickX, x2: tickX, y1: top, y2: bottom }, 'chart-grid-line'),
+          createSvgText(horizontalAxis.formatTick(tick), { x: tickX, y: bottom + 18, 'text-anchor': 'middle' }, 'chart-tick-label')
+        );
+      });
+      svg.append(
+        createSvgElement('line', { x1: left, x2: right, y1: bottom, y2: bottom }, 'chart-axis-line'),
+        createSvgElement('line', { x1: left, x2: left, y1: top, y2: bottom }, 'chart-axis-line'),
+        createSvgText(horizontalAxis.title, { x: (left + right) / 2, y: CHART_HEIGHT - 8, 'text-anchor': 'middle' }, 'chart-axis-title'),
+        createSvgText(verticalAxis.title, { transform: `translate(16 ${(top + bottom) / 2}) rotate(-90)`, 'text-anchor': 'middle' }, 'chart-axis-title')
+      );
+      return { svg, xScale, yScale };
+    }
+
+    // ----- Controls -----
+
+    function createChartControl(labelText, inputElement) {
+      const control = createElement('label', undefined, 'chart-control');
+      control.append(createElement('span', labelText, 'stat-label'), inputElement);
+      return control;
+    }
+
+    // options: [{ key, label }, ...]
+    function createOptionSelect(options, selectedKey, onSelected) {
+      const select = createElement('select');
+      options.forEach((option) => {
+        const optionElement = createElement('option', option.label);
+        optionElement.value = option.key;
+        select.appendChild(optionElement);
+      });
+      select.value = selectedKey;
+      select.addEventListener('change', () => onSelected(select.value));
+      return select;
+    }
+
+    // Calls onValueChange with null when empty, otherwise the number clamped to min/max. Uses 'change' so typing isn't interrupted.
+    function createChartNumberInput({ value, min, max, step, placeholder = '' }, onValueChange) {
+      const input = createElement('input');
+      input.type = 'number';
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(step);
+      input.placeholder = placeholder;
+      input.value = value ?? '';
+      input.addEventListener('change', () => {
+        onValueChange(input.value === '' ? null : Math.min(max, Math.max(min, Number(input.value))));
+      });
+      return input;
+    }
+
+    // ----- Histogram -----
+
+    function roundToDecimalPlaces(value, decimalPlaces) {
+      return Number(value.toFixed(decimalPlaces));
+    }
+
+    // Bins use the variable's displayed precision. Each bin runs from its start to one display step before the
+    // next bin's start (inclusiveEnd), and the last bin ends exactly at rangeMax.
+    // edgeEnd is where the bar stops on the axis. A song's displayed (rounded) value decides its bin.
+    function buildHistogramBins(values, rangeMin, rangeMax, binCount, decimalPlaces) {
+      const smallestStep = 10 ** -decimalPlaces;
+      const binWidth = (rangeMax - rangeMin) / binCount;
+      const binStarts = Array.from({ length: binCount }, (unused, binIndex) =>
+        roundToDecimalPlaces(rangeMin + binIndex * binWidth, decimalPlaces)
+      );
+
+      const bins = binStarts.map((start, binIndex) => {
+        const isLastBin = binIndex === binCount - 1;
+        const nextStart = isLastBin ? rangeMax : binStarts[binIndex + 1];
+        return {
+          start,
+          edgeEnd: nextStart,
+          inclusiveEnd: isLastBin ? rangeMax : roundToDecimalPlaces(nextStart - smallestStep, decimalPlaces),
+          count: 0,
+        };
+      });
+
+      values.forEach((value) => {
+        const displayedValue = roundToDecimalPlaces(value, decimalPlaces);
+        if (displayedValue < rangeMin || displayedValue > rangeMax) return;
+        const binIndex = bins.findLastIndex((bin) => bin.start <= displayedValue);
+        if (binIndex !== -1) bins[binIndex].count += 1;
+      });
+      return bins;
+    }
+
+    // Shows just the start when a bin is too narrow to contain more than one displayable value.
+    function buildBinRangeText(variable, bin) {
+      const startText = formatChartValue(variable, bin.start);
+      if (bin.inclusiveEnd <= bin.start) return startText;
+      return `${startText} - ${formatChartValue(variable, bin.inclusiveEnd)}`;
+    }
+
+    function buildHistogramControls(variables) {
+      const settings = chartState.histogram;
+      const variable = getChartVariable(variables, settings.variableKey);
+      return [
+        createChartControl('Variable', createOptionSelect(variables, settings.variableKey, (newVariableKey) => {
+          Object.assign(settings, { variableKey: newVariableKey, rangeMin: null, rangeMax: null });
+          renderSongCharts();
+        })),
+        createChartControl(`Bins (${HISTOGRAM_MIN_BIN_COUNT}-${HISTOGRAM_MAX_BIN_COUNT})`, createChartNumberInput(
+          { value: settings.binCount, min: HISTOGRAM_MIN_BIN_COUNT, max: HISTOGRAM_MAX_BIN_COUNT, step: 1 },
+          (newBinCount) => {
+            settings.binCount = newBinCount === null ? HISTOGRAM_DEFAULT_BIN_COUNT : Math.round(newBinCount);
+            renderSongCharts();
+          }
+        )),
+        createChartControl('Min', createChartNumberInput(
+          { value: settings.rangeMin, min: variable.limits.min, max: variable.limits.max, step: 'any', placeholder: 'auto' },
+          (newRangeMin) => { settings.rangeMin = newRangeMin; renderSongCharts(); }
+        )),
+        createChartControl('Max', createChartNumberInput(
+          { value: settings.rangeMax, min: variable.limits.min, max: variable.limits.max, step: 'any', placeholder: 'auto' },
+          (newRangeMax) => { settings.rangeMax = newRangeMax; renderSongCharts(); }
+        )),
+      ];
+    }
+
+    function buildHistogramChart(songs, variables) {
+      const settings = chartState.histogram;
+      const variable = getChartVariable(variables, settings.variableKey);
+      const values = collectChartValues(songs, variable);
+      if (values.length === 0) return createChartMessage(`No songs have a ${variable.label} value yet.`);
+
+      const rangeMin = roundToDecimalPlaces(settings.rangeMin ?? Math.min(...values), variable.baseDecimalPlaces);
+      let rangeMax = roundToDecimalPlaces(settings.rangeMax ?? Math.max(...values), variable.baseDecimalPlaces);
+      if (settings.rangeMax === null && rangeMax <= rangeMin) rangeMax = rangeMin + 1; // all values identical
+      if (rangeMax <= rangeMin) return createChartMessage('Max must be greater than min.');
+
+      // Every bin needs at least one displayable value, so the range must span binCount display steps.
+      const smallestStep = 10 ** -variable.baseDecimalPlaces;
+      const displayStepsInRange = Math.round((rangeMax - rangeMin) / smallestStep);
+      if (displayStepsInRange < settings.binCount) {
+        const smallestAllowedMax = roundToDecimalPlaces(rangeMin + settings.binCount * smallestStep, variable.baseDecimalPlaces);
+        return createChartMessage(
+          `This range is too small for ${settings.binCount} bins. ` +
+          `With ${variable.label} precision, max must be at least ${formatChartValue(variable, smallestAllowedMax)} for a min of ${formatChartValue(variable, rangeMin)}, ` +
+          `or reduce the number of bins.`
+        );
+      }
+
+      const bins = buildHistogramBins(values, rangeMin, rangeMax, settings.binCount, variable.baseDecimalPlaces);
+      const songsInRangeCount = bins.reduce((total, bin) => total + bin.count, 0);
+      const highestBinCount = Math.max(1, ...bins.map((bin) => bin.count));
+
+      const { svg, xScale, yScale } = createChartFrame(
+        buildVariableAxis(variable, { min: rangeMin, max: rangeMax }),
+        {
+          title: 'Songs',
+          domain: { min: 0, max: highestBinCount },
+          ticks: buildNiceTicks(0, highestBinCount).filter(Number.isInteger),
+          formatTick: String,
+        }
+      );
+      const { canvasElement, tooltipElement } = createChartCanvas(svg);
+      const { top, bottom } = CHART_PLOT_AREA;
+
+      bins.forEach((bin) => {
+        const barLeft = xScale(bin.start);
+        const barWidth = xScale(bin.edgeEnd) - barLeft;
+        const barTop = yScale(bin.count);
+        svg.appendChild(createSvgElement('rect', {
+          x: barLeft + 1, y: barTop, width: Math.max(0, barWidth - 2), height: bottom - barTop,
+        }, 'chart-bar'));
+
+        // Full-height hit area, so empty bins can be hovered too
+        const hitArea = createSvgElement('rect', { x: barLeft, y: top, width: barWidth, height: bottom - top }, 'chart-hit-area chart-bin-hit-area');
+        hitArea.addEventListener('pointermove', (pointerEvent) => {
+          showChartTooltip(tooltipElement, canvasElement, pointerEvent, [
+            buildBinRangeText(variable, bin),
+            `${bin.count} ${bin.count === 1 ? 'song' : 'songs'}`,
+          ]);
+        });
+        hitArea.addEventListener('pointerleave', () => hideChartTooltip(tooltipElement));
+        svg.appendChild(hitArea);
+      });
+
+      return createChartBlock(canvasElement, `${songsInRangeCount} of ${values.length} songs in range`);
+    }
+
+    // ----- Scatterplot -----
+
+    // Picking the variable the other axis already uses swaps the two axes instead.
+    function setScatterplotAxisVariable(changedAxisKey, otherAxisKey, newVariableKey) {
+      const settings = chartState.scatterplot;
+      if (newVariableKey === settings[otherAxisKey]) settings[otherAxisKey] = settings[changedAxisKey];
+      settings[changedAxisKey] = newVariableKey;
+    }
+
+    function buildScatterplotControls(variables) {
+      const settings = chartState.scatterplot;
+      const regressionCheckbox = createElement('input');
+      regressionCheckbox.type = 'checkbox';
+      regressionCheckbox.checked = settings.showRegression;
+      regressionCheckbox.addEventListener('change', () => {
+        settings.showRegression = regressionCheckbox.checked;
+        renderSongCharts();
+      });
+      const regressionToggle = createElement('label', undefined, 'chart-control chart-checkbox');
+      regressionToggle.append(regressionCheckbox, createElement('span', 'Regression line'));
+
+      return [
+        createChartControl('Horizontal axis', createOptionSelect(variables, settings.xVariableKey, (newVariableKey) => {
+          setScatterplotAxisVariable('xVariableKey', 'yVariableKey', newVariableKey);
+          renderSongCharts();
+        })),
+        createChartControl('Vertical axis', createOptionSelect(variables, settings.yVariableKey, (newVariableKey) => {
+          setScatterplotAxisVariable('yVariableKey', 'xVariableKey', newVariableKey);
+          renderSongCharts();
+        })),
+        regressionToggle,
+      ];
+    }
+
+    function buildRegressionSummary(regression, pointCount, hasDurationAxis) {
+      const interceptSign = regression.intercept < 0 ? '-' : '+';
+      const summaryParts = [
+        `y = ${formatRegressionNumber(regression.slope)}x ${interceptSign} ${formatRegressionNumber(Math.abs(regression.intercept))}`,
+        `r\u00b2 = ${formatRegressionNumber(regression.rSquared)}`,
+        `residual st dev = ${formatRegressionNumber(regression.residualStandardDeviation)}`,
+        `${pointCount} songs`,
+      ];
+      if (hasDurationAxis) summaryParts.push('durations in seconds');
+      return summaryParts.join(' \u00b7 ');
+    }
+
+    function buildScatterplotChart(songs, variables) {
+      const settings = chartState.scatterplot;
+      const xVariable = getChartVariable(variables, settings.xVariableKey);
+      const yVariable = getChartVariable(variables, settings.yVariableKey);
+      const points = songs
+        .map((song) => ({ song, x: xVariable.getValue(song), y: yVariable.getValue(song) }))
+        .filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y));
+      if (points.length === 0) return createChartMessage(`No songs have both ${xVariable.label} and ${yVariable.label} values.`);
+
+      const xDomain = buildPaddedDomain(points.map((point) => point.x));
+      const yDomain = buildPaddedDomain(points.map((point) => point.y));
+      const { svg, xScale, yScale } = createChartFrame(buildVariableAxis(xVariable, xDomain), buildVariableAxis(yVariable, yDomain));
+      const { canvasElement, tooltipElement } = createChartCanvas(svg);
+
+      points.forEach((point) => {
+        point.pixelX = xScale(point.x);
+        point.pixelY = yScale(point.y);
+        point.element = createSvgElement('circle', { cx: point.pixelX, cy: point.pixelY, r: CHART_POINT_RADIUS }, 'chart-point');
+        svg.appendChild(point.element);
+      });
+
+      let summaryText = `${points.length} songs`;
+      if (settings.showRegression) {
+        const regression = calculateLinearRegression(points);
+        if (regression) {
+          svg.appendChild(createSvgElement('line', {
+            x1: xScale(xDomain.min),
+            y1: yScale(regression.slope * xDomain.min + regression.intercept),
+            x2: xScale(xDomain.max),
+            y2: yScale(regression.slope * xDomain.max + regression.intercept),
+            'clip-path': `url(#${CHART_CLIP_PATH_ID})`,
+          }, 'chart-regression-line'));
+          summaryText = buildRegressionSummary(regression, points.length, xVariable.type === 'duration' || yVariable.type === 'duration');
+        } else {
+          summaryText += ' \u00b7 not enough variation for a regression line';
+        }
+      }
+
+      let highlightedPoint = null;
+      attachPlotHover({
+        svg, canvasElement, tooltipElement,
+        pixelPoints: points,
+        onHoverChange: (nearestPoint) => {
+          highlightedPoint?.element.classList.remove('highlighted');
+          highlightedPoint = nearestPoint;
+          highlightedPoint?.element.classList.add('highlighted');
+        },
+        getTooltipLines: (nearestPoint) => [
+          buildSongNameText(nearestPoint.song),
+          `${xVariable.label}: ${formatChartValue(xVariable, nearestPoint.x)}`,
+          `${yVariable.label}: ${formatChartValue(yVariable, nearestPoint.y)}`,
+        ],
+      });
+      return createChartBlock(canvasElement, summaryText);
+    }
+
+    // ----- Percentile plot -----
+
+    function buildPercentileControls(variables) {
+      const settings = chartState.percentile;
+      return [
+        createChartControl('Variable', createOptionSelect(variables, settings.variableKey, (newVariableKey) => {
+          settings.variableKey = newVariableKey;
+          renderSongCharts();
+        })),
+        createChartControl('Percentile axis', createOptionSelect(PERCENTILE_AXIS_OPTIONS, settings.percentileAxis, (newPercentileAxis) => {
+          settings.percentileAxis = newPercentileAxis;
+          renderSongCharts();
+        })),
+      ];
+    }
+
+    // Same formula as the song list: percentile = (b + 0.5e) / n, where b = songs strictly below
+    // and e = songs tied with this one. Tied songs share one percentile. Input must be sorted ascending.
+    function calculateMidrankPercentiles(sortedValues) {
+      const songCount = sortedValues.length;
+      const percentiles = [];
+      let tieStartIndex = 0;
+      while (tieStartIndex < songCount) {
+        let tieEndIndex = tieStartIndex;
+        while (tieEndIndex < songCount && sortedValues[tieEndIndex] === sortedValues[tieStartIndex]) tieEndIndex++;
+        const tiedCount = tieEndIndex - tieStartIndex;
+        const tiedPercentile = ((tieStartIndex + 0.5 * tiedCount) / songCount) * PERCENTILE_MAX;
+        for (let songIndex = tieStartIndex; songIndex < tieEndIndex; songIndex++) percentiles.push(tiedPercentile);
+        tieStartIndex = tieEndIndex;
+      }
+      return percentiles;
+    }
+
+    // One curve point per distinct value, plus flat extensions out to percentile 0 and 100.
+    // PCHIP draws a flat segment between two equal values, so the extensions need no special drawing code.
+    function buildPercentileCurveKnots(percentiles, values) {
+      const distinctPercentiles = [];
+      const distinctValues = [];
+      percentiles.forEach((percentile, songIndex) => {
+        if (songIndex > 0 && percentile === percentiles[songIndex - 1]) return; // tied songs share one point
+        distinctPercentiles.push(percentile);
+        distinctValues.push(values[songIndex]);
+      });
+
+      const lowestValue = distinctValues[0];
+      const highestValue = distinctValues[distinctValues.length - 1];
+      if (distinctValues.length === 1) { // every song has the same value
+        return { percentiles: [0, PERCENTILE_MAX], values: [lowestValue, lowestValue] };
+      }
+      return {
+        percentiles: [0, ...distinctPercentiles, PERCENTILE_MAX],
+        values: [lowestValue, ...distinctValues, highestValue],
+      };
+    }
+
+    function buildPercentileChart(songs, variables) {
+      const settings = chartState.percentile;
+      const variable = getChartVariable(variables, settings.variableKey);
+      const rankedSongs = songs
+        .map((song) => ({ song, value: variable.getValue(song) }))
+        .filter((rankedSong) => Number.isFinite(rankedSong.value))
+        .sort((rankedSongA, rankedSongB) => rankedSongA.value - rankedSongB.value);
+      if (rankedSongs.length === 0) return createChartMessage(`No songs have a ${variable.label} value yet.`);
+
+      const values = rankedSongs.map((rankedSong) => rankedSong.value);
+      const percentiles = calculateMidrankPercentiles(values);
+      const curveKnots = buildPercentileCurveKnots(percentiles, values);
+      const isPercentileHorizontal = settings.percentileAxis === 'horizontal';
+
+      const percentileAxis = {
+        title: 'Percentile',
+        domain: { min: 0, max: PERCENTILE_MAX },
+        ticks: buildNiceTicks(0, PERCENTILE_MAX),
+        formatTick: String,
+      };
+      const valueAxis = buildVariableAxis(variable, buildPaddedDomain(values));
+      const { svg, xScale, yScale } = isPercentileHorizontal
+        ? createChartFrame(percentileAxis, valueAxis)
+        : createChartFrame(valueAxis, percentileAxis);
+      const { canvasElement, tooltipElement } = createChartCanvas(svg);
+
+      const mapToPixel = (percentile, value) => isPercentileHorizontal
+        ? { pixelX: xScale(percentile), pixelY: yScale(value) }
+        : { pixelX: xScale(value), pixelY: yScale(percentile) };
+
+      const pchipSlopes = calculatePchipSlopes(curveKnots.percentiles, curveKnots.values);
+      svg.appendChild(createSvgElement('path', { d: buildPchipPathData(curveKnots.percentiles, curveKnots.values, pchipSlopes, mapToPixel) }, 'chart-line'));
+
+      const { left, right, top, bottom } = CHART_PLOT_AREA;
+      const verticalCrosshair = createSvgElement('line', { y1: top, y2: bottom, visibility: 'hidden' }, 'chart-crosshair');
+      const horizontalCrosshair = createSvgElement('line', { x1: left, x2: right, visibility: 'hidden' }, 'chart-crosshair');
+      const nearestSongDot = createSvgElement('circle', { r: CHART_POINT_RADIUS + 1, visibility: 'hidden' }, 'chart-cursor-dot');
+      svg.append(verticalCrosshair, horizontalCrosshair, nearestSongDot);
+
+      // Only the position along the percentile axis follows the mouse. The other coordinate comes from the curve.
+      const getCursorPercentile = (cursor) => Math.min(
+        PERCENTILE_MAX,
+        Math.max(0, isPercentileHorizontal ? xScale.invert(cursor.x) : yScale.invert(cursor.y))
+      );
+      const getCurvePoint = (cursor) => {
+        const percentile = getCursorPercentile(cursor);
+        const value = evaluatePchipCurve(curveKnots.percentiles, curveKnots.values, pchipSlopes, percentile);
+        return { percentile, value, ...mapToPixel(percentile, value) };
+      };
+
+      const pixelPoints = percentiles.map((percentile, rankIndex) => ({
+        ...mapToPixel(percentile, values[rankIndex]),
+        song: rankedSongs[rankIndex].song,
+        percentile,
+        value: values[rankIndex],
+      }));
+
+      attachPlotHover({
+        svg, canvasElement, tooltipElement, pixelPoints,
+        findHoverPoint: (cursor) => { // nearest song by percentile only
+          const cursorPercentile = getCursorPercentile(cursor);
+          return pixelPoints.reduce((nearest, point) =>
+            Math.abs(point.percentile - cursorPercentile) < Math.abs(nearest.percentile - cursorPercentile) ? point : nearest
+          );
+        },
+        onHoverChange: (nearestPoint, cursor) => {
+          const visibility = nearestPoint ? 'visible' : 'hidden';
+          [verticalCrosshair, horizontalCrosshair, nearestSongDot].forEach((element) => element.setAttribute('visibility', visibility));
+          if (!nearestPoint) return;
+          const curvePoint = getCurvePoint(cursor);
+          verticalCrosshair.setAttribute('x1', curvePoint.pixelX);
+          verticalCrosshair.setAttribute('x2', curvePoint.pixelX);
+          horizontalCrosshair.setAttribute('y1', curvePoint.pixelY);
+          horizontalCrosshair.setAttribute('y2', curvePoint.pixelY);
+          nearestSongDot.setAttribute('cx', curvePoint.pixelX);
+          nearestSongDot.setAttribute('cy', curvePoint.pixelY);
+        },
+        getTooltipLines: (nearestPoint, cursor) => {
+          const curvePoint = getCurvePoint(cursor);
+          return [
+            `Cursor: percentile ${curvePoint.percentile.toFixed(1)}, ${formatChartValue(variable, curvePoint.value)}`,
+            `Nearest: ${buildSongNameText(nearestPoint.song)}`,
+            `${formatChartValue(variable, nearestPoint.value)} (percentile ${nearestPoint.percentile.toFixed(1)})`,
+          ];
+        },
+      });
+      return createChartBlock(canvasElement, `${rankedSongs.length} songs`);
+    }
+
+    // ----- Rendering -----
+
+    const CHART_BUILDERS = {
+      histogram: { buildControls: buildHistogramControls, buildChart: buildHistogramChart },
+      scatterplot: { buildControls: buildScatterplotControls, buildChart: buildScatterplotChart },
+      percentile: { buildControls: buildPercentileControls, buildChart: buildPercentileChart },
+    };
+
+    function renderSongCharts() {
+      const songs = songsByCallSign[activeSongStation.callSign] || [];
+      songsChartsPanelElement.hidden = songs.length === 0;
+      chartControlsElement.replaceChildren();
+      chartContainerElement.replaceChildren();
+      if (songs.length === 0 || chartsContentElement.hidden) return; // nothing to draw while collapsed
+
+      const variables = buildChartVariables(activeSongStation);
+      const chartBuilder = CHART_BUILDERS[chartState.chartType];
+      chartControlsElement.append(...chartBuilder.buildControls(variables));
+      chartContainerElement.appendChild(chartBuilder.buildChart(songs, variables));
+    }
+
+    function markActiveChartType() {
+      chartTypeTabsElement.querySelectorAll('.station-tab').forEach((button) => {
+        button.classList.toggle('active', button.dataset.chartType === chartState.chartType);
+      });
+    }
+
+    function createChartTypeToggle() {
+      CHART_TYPE_OPTIONS.forEach((option) => {
+        const button = createElement('button', option.label, 'station-tab');
+        button.dataset.chartType = option.key;
+        button.addEventListener('click', () => {
+          chartState.chartType = option.key;
+          markActiveChartType();
+          renderSongCharts();
+        });
+        chartTypeTabsElement.appendChild(button);
+      });
+      markActiveChartType();
     }
 
     function parseSongsCsv(csvText, shouldConvertTypes) {
@@ -1897,6 +2767,11 @@
       createStationToggle(recentTabsElement, selectRecentStation);
       createStationToggle(songsTabsElement, selectSongStation);
       createDurationModeToggle();
+      createChartTypeToggle();
+      chartsToggleElement.addEventListener('click', () => {
+        const wasJustOpened = toggleCollapsibleSection(chartsToggleElement, chartsContentElement);
+        if (wasJustOpened) renderSongCharts();
+      });
       songsToggleElement.addEventListener('click', toggleSongsSection);
 
       selectRecentStation(activeRecentStation);
