@@ -1058,6 +1058,10 @@
         { key: 'noteCount', label: 'Note count', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: 10000 }, getValue: (song) => song[NOTE_COUNT_HEADER] },
         { key: 'duration', label: 'Duration', type: 'duration', baseDecimalPlaces: 0, limits: { min: 0, max: 600 }, getValue: (song) => song[durationHeader] },
         { key: 'notesPerSecond', label: 'Notes/sec', type: 'rate', baseDecimalPlaces: 2, limits: { min: 0, max: 100 }, getValue: (song) => getNotesPerSecond(song, durationHeader) },
+        { key: 'bpm', label: 'BPM', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: 1000 }, getValue: (song) => song.bpm },
+        { key: 'energy', label: 'Energy', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: MAX_METER_VALUE }, getValue: (song) => song.energy },
+        { key: 'danceability', label: 'Danceability', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: MAX_METER_VALUE }, getValue: (song) => song.danceability },
+        { key: 'happiness', label: 'Happiness', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: MAX_METER_VALUE }, getValue: (song) => song.happiness },
       ];
     }
 
@@ -1146,13 +1150,6 @@
       { key: 'horizontal', label: 'Horizontal' },
       { key: 'vertical', label: 'Vertical' },
     ];
-    // Range limits for BPM and the 0-100 attributes. The first three variables get theirs in buildSongMetrics.
-    const SONG_ATTRIBUTE_CHART_VARIABLES = [
-      { key: 'bpm', label: 'BPM', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: 1000 }, getValue: (song) => song.bpm },
-      { key: 'energy', label: 'Energy', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: MAX_METER_VALUE }, getValue: (song) => song.energy },
-      { key: 'danceability', label: 'Danceability', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: MAX_METER_VALUE }, getValue: (song) => song.danceability },
-      { key: 'happiness', label: 'Happiness', type: 'number', baseDecimalPlaces: 0, limits: { min: 0, max: MAX_METER_VALUE }, getValue: (song) => song.happiness },
-    ];
 
     // rangeMin/rangeMax = null means "auto" (the data's own min/max).
     const chartState = {
@@ -1168,10 +1165,6 @@
     const chartTypeTabsElement = document.getElementById('chart-type-tabs');
     const chartControlsElement = document.getElementById('chart-controls');
     const chartContainerElement = document.getElementById('chart-container');
-
-    function buildChartVariables(station) {
-      return [...buildSongMetrics(station), ...SONG_ATTRIBUTE_CHART_VARIABLES];
-    }
 
     function getChartVariable(variables, variableKey) {
       return variables.find((variable) => variable.key === variableKey);
@@ -1897,7 +1890,7 @@
       chartContainerElement.replaceChildren();
       if (songs.length === 0 || chartsContentElement.hidden) return; // nothing to draw while collapsed
 
-      const variables = buildChartVariables(activeSongStation);
+      const variables = buildSongMetrics(station);
       const chartBuilder = CHART_BUILDERS[chartState.chartType];
       chartControlsElement.append(...chartBuilder.buildControls(variables));
       chartContainerElement.appendChild(chartBuilder.buildChart(songs, variables));
