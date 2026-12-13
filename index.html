@@ -1890,7 +1890,7 @@
       chartContainerElement.replaceChildren();
       if (songs.length === 0 || chartsContentElement.hidden) return; // nothing to draw while collapsed
 
-      const variables = buildSongMetrics(station);
+      const variables = buildSongMetrics(activeSongStation);
       const chartBuilder = CHART_BUILDERS[chartState.chartType];
       chartControlsElement.append(...chartBuilder.buildControls(variables));
       chartContainerElement.appendChild(chartBuilder.buildChart(songs, variables));
