@@ -59,7 +59,17 @@
       color: var(--text);
       font-family: 'Minecraft Seven', system-ui, sans-serif;
     }
-    h1 { margin: 0 0 24px; font-size: 1.5rem; }
+    .page-header {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 0 0 24px;
+    }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .station-subtitle { color: var(--text-muted); font-size: 1rem; }
+    .station-subtitle .chfi { color: var(--chfi-accent); }
+    .station-subtitle .ckis { color: var(--ckis-accent); }
     h2 { margin: 0 0 12px; font-size: 1.25rem; }
     .station-section {
       margin-bottom: 24px;
@@ -339,7 +349,9 @@
     /* Phones in portrait: use as much width as possible */
     @media (max-width: 600px) {
       body { padding: 8px; }
-      h1 { margin-bottom: 12px; font-size: 1.25rem; }
+      .page-header { gap: 4px 8px; margin-bottom: 12px; }
+      h1 { font-size: 1.25rem; }
+      .station-subtitle { font-size: 0.875rem; }
       .station-section { margin-bottom: 12px; padding: 10px; border-width: 1px; border-radius: 12px; }
       .station-tab { flex: 1; padding: 8px 12px; } /* toggle buttons share the full width */
       #songs-charts-panel { padding: 8px; }
@@ -363,7 +375,10 @@
   </style>
 </head>
 <body>
-  <h1>Radio Stats</h1><span> for 98.1 CHFI and KiSS 92.5</span>
+  <header class="page-header">
+    <h1>Radio Stats</h1>
+    <span class="station-subtitle">for <span class="chfi">98.1 CHFI</span> and <span class="ckis">KiSS 92.5</span></span>
+  </header>
   <section class="station-section" id="radio-section">
     <h2>Live radio</h2>
     <div class="station-tabs" id="radio-station-tabs"></div>
