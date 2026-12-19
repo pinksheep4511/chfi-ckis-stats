@@ -2294,6 +2294,10 @@
     const RADIO_AD_SKIP_STATUS_REFRESH_MS = 1000;
     //const RADIO_MAX_AD_RELOADS = 5; // how many times to re-request the stream when the playlist only has ad segments left
     const RADIO_MAX_AD_SKIP_DURATION_MS = 3 * 60 * 1000; // give up if nothing but ad segments arrive for this long
+    // Music segments that must be listed before jumping to music, so the player isn't left at the live edge with an empty buffer.
+    // 1 = resume as early as possible, but expect a short stall about one segment later.
+    const RADIO_MIN_MUSIC_SEGMENTS_BEFORE_RESUME = 2;
+    const AD_SKIP_ACTION = { JUMP_TO_MUSIC: 'jump', WAIT: 'wait', RELOAD: 'reload', CARRY_ON: 'carry-on' };
     const BLOCK_PRE_ROLL_ADS_STORAGE_KEY = 'blockPreRollAds';
     // Ads and music are served from the same host, so match on the ad path. From your Network tab, ad segments are
     // under /hls/ads/ and named ad_0_*.aac. Music is under /hls/chi/rogers/<station>/.
@@ -2301,7 +2305,7 @@
     const BLOCKED_AD_SEGMENT_RESPONSE = { code: 403, text: 'Blocked by the pre-roll ad switch' }; // 4xx is never retried by hls.js
     const AD_BLOCK_SOURCE = { TOGGLE: 'toggle', EXTERNAL: 'external' };
     const AD_SKIP_STATUS_LABELS = {
-      [AD_BLOCK_SOURCE.TOGGLE]: 'Skipping pre-roll ads',
+      [AD_BLOCK_SOURCE.TOGGLE]: 'Skipping ads',
       [AD_BLOCK_SOURCE.EXTERNAL]: 'Ads blocked by your browser or an extension, skipping',
     };
     const RADIO_RECOVERY_DELAY_MS = 2000;
@@ -2410,6 +2414,15 @@
       radioStatusMessageElement.textContent = `${AD_SKIP_STATUS_LABELS[radioAdSkipSource]}... (${elapsedSeconds}s)`;
     }
 
+    // Decides what to do when an ad segment was blocked. New scenarios become new rows here.
+    function chooseAdSkipAction({ musicSegmentsAfterAdCount, hasMusicPlayedThisSession, wasLastKnownSegment }) {
+      if (musicSegmentsAfterAdCount >= RADIO_MIN_MUSIC_SEGMENTS_BEFORE_RESUME) return AD_SKIP_ACTION.JUMP_TO_MUSIC;
+      // A reload starts a new session (likely a new pre-roll), so never reload while music has played
+      // or while music is already listed.
+      if (hasMusicPlayedThisSession || musicSegmentsAfterAdCount > 0) return AD_SKIP_ACTION.WAIT;
+      return wasLastKnownSegment ? AD_SKIP_ACTION.RELOAD : AD_SKIP_ACTION.CARRY_ON;
+    }
+
     // Returns true if it started a recovery, false if it gave up so the caller can show the error.
     function tryRecoverFromFatalStreamError(data) {
       const hlsToRecover = radioHls;
@@ -2429,36 +2442,33 @@
         if (Date.now() - radioAdSkipStartedAtMs > RADIO_MAX_AD_SKIP_DURATION_MS) return false;
         showPreRollSkipStatus();
 
-        const fragments = hlsToRecover.levels[data.frag.level]?.details?.fragments ?? [];
-        const firstMusicFragment = fragments.find((fragment) => fragment.sn > data.frag.sn && !isAdSegmentUrl(fragment.url));
+                const hlsLevel = hlsToRecover.levels[data.frag.level];
+        const musicFragmentsAfterAd = (hlsLevel?.details?.fragments ?? [])
+          .filter((fragment) => fragment.sn > data.frag.sn && !isAdSegmentUrl(fragment.url));
+        const action = chooseAdSkipAction({
+          musicSegmentsAfterAdCount: musicFragmentsAfterAd.length,
+          hasMusicPlayedThisSession: isRadioStreaming,
+          wasLastKnownSegment: data.frag.sn >= hlsLevel?.details?.endSN,
+        });
+        console.log(`Ad skip: ${action} (music segments after the ad: ${musicFragmentsAfterAd.length}, music already played: ${isRadioStreaming})`);
 
-        // Music is already listed after this ad: jump straight to it, so the rest of the ad is never requested.
-        if (firstMusicFragment) {
-          console.log(`Skipping to music at segment ${firstMusicFragment.sn} (ad segment ${data.frag.sn} was blocked)`);
-          setTimeout(() => {
-            if (radioHls === hlsToRecover) hlsToRecover.startLoad(firstMusicFragment.start); // ignore if you stopped or switched station meanwhile
-          }, 0);
-          return true;
-        }
+        const resumeLoadingAt = (position, delayMs) => setTimeout(() => {
+          if (radioHls === hlsToRecover) hlsToRecover.startLoad(position); // ignore if you stopped or switched station meanwhile
+        }, delayMs);
 
-        // Ads only so far. If this was the last listed segment, ask for a fresh playlist instead of waiting at the end of this one.
-        const wasLastKnownSegment = data.frag.sn >= hlsToRecover.levels[data.frag.level]?.details?.endSN;
-        //if (wasLastKnownSegment && radioAdReloadCount < RADIO_MAX_AD_RELOADS) {
-        if (wasLastKnownSegment) {
+        if (action === AD_SKIP_ACTION.JUMP_TO_MUSIC) {
+          resumeLoadingAt(musicFragmentsAfterAd[0].start, 0);
+        } else if (action === AD_SKIP_ACTION.WAIT) {
+          // Retrying the blocked segment fails again instantly, which re-checks the refreshed playlist.
+          resumeLoadingAt(data.frag.start, RADIO_AD_SKIP_DELAY_MS);
+        } else if (action === AD_SKIP_ACTION.RELOAD) {
           radioAdReloadCount += 1;
-          //console.log(`No music after ad segment ${data.frag.sn} (playlist ends at ${hlsToRecover.levels[data.frag.level]?.details?.endSN}), reloading stream (${radioAdReloadCount}/${RADIO_MAX_AD_RELOADS})`);
-          console.log(`No music after ad segment ${data.frag.sn} (playlist ends at ${hlsToRecover.levels[data.frag.level]?.details?.endSN}), reloading stream (${radioAdReloadCount} reload(s))`);
           setTimeout(() => {
             if (radioHls === hlsToRecover) hlsToRecover.loadSource(activeRadioStation.streamUrl);
           }, RADIO_AD_SKIP_DELAY_MS);
-          return true;
+        } else {
+          resumeLoadingAt(data.frag.start + data.frag.duration, RADIO_AD_SKIP_DELAY_MS);
         }
-
-        // Otherwise carry on after this segment. The delay stops a retry spin, since blocked segments fail instantly.
-        const resumePosition = data.frag.start + data.frag.duration;
-        setTimeout(() => {
-          if (radioHls === hlsToRecover) hlsToRecover.startLoad(resumePosition);
-        }, RADIO_AD_SKIP_DELAY_MS);
         return true;
       }
 
@@ -2609,6 +2619,12 @@
 
       const audioTime = radioAudioElement.currentTime;
       const nowMs = Date.now();
+      const isSkippingAdBreak = isAdBreakBlocked && radioAdSkipStartedAtMs !== null
+        && nowMs - radioAdSkipStartedAtMs < RADIO_MAX_AD_SKIP_DURATION_MS; // bounded, so a stuck skip can't disable the watchdog forever
+      if (isSkippingAdBreak) {
+        radioLastAudioProgressAtMs = nowMs; // silence during a blocked break is expected, and the timer restarts from here once music returns
+        return;
+      }
       if (audioTime !== radioLastAudioTime) {
         radioLastAudioTime = audioTime;
         radioLastAudioProgressAtMs = nowMs;
