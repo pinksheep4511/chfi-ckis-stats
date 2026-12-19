@@ -2417,10 +2417,8 @@
     // Decides what to do when an ad segment was blocked. New scenarios become new rows here.
     function chooseAdSkipAction({ musicSegmentsAfterAdCount, hasMusicPlayedThisSession, wasLastKnownSegment }) {
       if (musicSegmentsAfterAdCount >= RADIO_MIN_MUSIC_SEGMENTS_BEFORE_RESUME) return AD_SKIP_ACTION.JUMP_TO_MUSIC;
-      // A reload starts a new session (likely a new pre-roll), so never reload while music has played
-      // or while music is already listed.
-      if (hasMusicPlayedThisSession || musicSegmentsAfterAdCount > 0) return AD_SKIP_ACTION.WAIT;
-      return wasLastKnownSegment ? AD_SKIP_ACTION.RELOAD : AD_SKIP_ACTION.CARRY_ON;
+      if (hasMusicPlayedThisSession) return AD_SKIP_ACTION.WAIT; // mid-stream: never start a new session
+      return AD_SKIP_ACTION.RELOAD;
     }
 
     // Returns true if it started a recovery, false if it gave up so the caller can show the error.
