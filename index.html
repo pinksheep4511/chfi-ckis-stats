@@ -2296,7 +2296,7 @@
     const RADIO_MAX_AD_SKIP_DURATION_MS = 3 * 60 * 1000; // give up if nothing but ad segments arrive for this long
     // Music segments that must be listed before jumping to music, so the player isn't left at the live edge with an empty buffer.
     // 1 = resume as early as possible, but expect a short stall about one segment later.
-    const RADIO_MIN_MUSIC_SEGMENTS_BEFORE_RESUME = 2;
+    const RADIO_MIN_MUSIC_SEGMENTS_BEFORE_RESUME = 1;
     const AD_SKIP_ACTION = { JUMP_TO_MUSIC: 'jump', WAIT: 'wait', RELOAD: 'reload', CARRY_ON: 'carry-on' };
     const BLOCK_PRE_ROLL_ADS_STORAGE_KEY = 'blockPreRollAds';
     // Ads and music are served from the same host, so match on the ad path. From your Network tab, ad segments are
