@@ -604,6 +604,14 @@
       return `${track.title} - ${track.artist}`;
     }
 
+    // "Title - Artist", plus "(+N more)" when other unique songs are tied with it.
+    function buildTiedSongsText(tiedTracks) {
+      if (tiedTracks.length === 0) return '';
+      const uniqueSongCount = new Set(tiedTracks.map(buildSongKey)).size;
+      const firstSongText = buildTrackNameText(tiedTracks[0]);
+      return uniqueSongCount === 1 ? firstSongText : `${firstSongText} (+${uniqueSongCount - 1} more)`;
+    }
+
     // To add a stat, add one { label, value } object to the array this returns.
     function calculateStationStats(tracks) {
       const playCountBySongKey = new Map();
@@ -626,50 +634,34 @@
       });
 
       // Collect all songs that share this highest play count
-      const mostPlayedSongs = [...playCountBySongKey.values()].filter(
-        (entry) => entry.playCount === maxPlayCount
-      );
-
-      // Format the detail string for the most played stat card
-      let mostPlayedDetail = '';
-      if (mostPlayedSongs.length > 0) {
-        const firstSongText = buildTrackNameText(mostPlayedSongs[0].track);
-        if (mostPlayedSongs.length === 1) {
-          mostPlayedDetail = firstSongText;
-        } else {
-          mostPlayedDetail = `${firstSongText} (+${mostPlayedSongs.length - 1} more)`;
-        }
-      }
+      const mostPlayedTracks = [...playCountBySongKey.values()]
+        .filter((entry) => entry.playCount === maxPlayCount)
+        .map((entry) => entry.track);
 
       // Tracks with a missing or zero length are ignored for the length stats.
       const tracksWithLength = tracks.filter((track) => Number(track.length_seconds) > 0);
       const lengthStats = [];
       if (tracksWithLength.length > 0) {
-        const shortestTrack = tracksWithLength.reduce((shortest, track) =>
-          Number(track.length_seconds) < Number(shortest.length_seconds) ? track : shortest
-        );
-        const longestTrack = tracksWithLength.reduce((longest, track) =>
-          Number(track.length_seconds) > Number(longest.length_seconds) ? track : longest
-        );
-        const averageSeconds = Math.round(totalSeconds / tracksWithLength.length);
         const validLengths = tracksWithLength.map((track) => Number(track.length_seconds));
+        const averageSeconds = Math.round(totalSeconds / tracksWithLength.length);
         const medianSeconds = Math.round(getMedian(validLengths));
+
+        const buildExtremeLengthStat = (label, lengthSeconds) => ({
+          label,
+          value: formatDuration(lengthSeconds),
+          detail: buildTiedSongsText(
+            tracksWithLength.filter((track) => Number(track.length_seconds) === lengthSeconds)
+          ),
+        });
+
         lengthStats.push(
           {
             label: 'Average length',
             value: formatDuration(averageSeconds),
             detail: `Median ${formatDuration(medianSeconds)}`,
           },
-          {
-            label: 'Shortest track',
-            value: formatDuration(Number(shortestTrack.length_seconds)),
-            detail: buildTrackNameText(shortestTrack),
-          },
-          {
-            label: 'Longest track',
-            value: formatDuration(Number(longestTrack.length_seconds)),
-            detail: buildTrackNameText(longestTrack),
-          }
+          buildExtremeLengthStat('Shortest track', Math.min(...validLengths)),
+          buildExtremeLengthStat('Longest track', Math.max(...validLengths))
         );
       }
 
@@ -684,7 +676,7 @@
         {
           label: 'Most played',
           value: maxPlayCount > 0 ? `${maxPlayCount}x` : '0x',
-          detail: mostPlayedDetail,
+          detail: buildTiedSongsText(mostPlayedTracks),
         },
       ];
     }
