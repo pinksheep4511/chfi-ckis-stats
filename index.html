@@ -204,6 +204,8 @@
     .radio-volume { flex: 1; min-width: 0; accent-color: var(--accent); }
     .radio-option { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--text-muted); cursor: pointer; }
     .radio-option input { width: 18px; height: 18px; accent-color: var(--accent); }
+    .radio-alternative-link { display: inline-block; margin-top: 12px; color: var(--accent); }
+    .site-disclaimer { color: var(--text-muted); font-size: 0.85rem; text-align: center; }
     #radio-now-playing { margin-top: 8px; }
 
     /* Song lists */
@@ -391,6 +393,7 @@
       <span>Block pre-roll ads (may cause streaming issues)</span>
     </label>
     <div class="status-message" id="radio-status-message"></div>
+    <a class="radio-alternative-link" id="radio-seekr-link" target="_blank" rel="noopener"></a>
     <div id="radio-now-playing-section" hidden>
       <div class="stat-label">Now playing</div>
       <div id="radio-now-playing"></div>
@@ -433,6 +436,10 @@
       <div class="table-wrapper"><table id="songs-table"></table></div>
     </div>
   </section>
+  <footer class="site-disclaimer">
+    This is an unofficial fan project, not affiliated with or endorsed by Rogers, CHFI or KiSS.
+    Station names, music and album art belong to their respective owners.
+  </footer>
 
   <script>
     const STATIONS = [
@@ -441,12 +448,14 @@
         csvPath: 'data/chfi-songs.csv',
         accentVariable: '--chfi-accent',
         streamUrl: 'https://rogers-hls.leanstream.co/rogers/tor981.stream/48k/playlist.m3u8',
+        seekrUrl: 'https://www.seekyoursounds.com/radio/981chfi',
       },
       {
         callSign: 'CKIS',
         csvPath: 'data/ckis-songs.csv',
         accentVariable: '--ckis-accent',
         streamUrl: 'https://rogers-hls.leanstream.co/rogers/tor925.stream/48k/playlist.m3u8',
+        seekrUrl: 'https://www.seekyoursounds.com/radio/kiss925',
       },
     ];
     const MAX_METER_VALUE = 100;
@@ -2640,6 +2649,8 @@
     function selectRadioStation(station) {
       activeRadioStation = station;
       markActiveStation(radioSectionElement, station);
+      radioSeekrLinkElement.href = station.seekrUrl;
+      radioSeekrLinkElement.textContent = `Or listen to ${station.callSign} on Seekr \u2197`;
       radioNowPlayingElement.replaceChildren();
       if (isRadioPlaying) startRadio(); // switches the stream without pressing Play again
     }
