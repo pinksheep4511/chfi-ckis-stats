@@ -2554,7 +2554,7 @@
       if (data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR || data.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT) {
         return 'Could not reach the radio stream. Check your connection, then press Play.';
       }
-      return `Stream error: ${data.details}. Try disabling your ad blockers or turning off the "Block pre-roll ads" option, as they may be causing streaming issues.`;
+      return `Stream error: ${data.details}: ${data.error.message}. Try disabling your ad blockers or turning off the "Block pre-roll ads" option, as they may be causing streaming issues.`;
     }
 
     function handleRadioFailure(message) {
