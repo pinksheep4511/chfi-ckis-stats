@@ -2298,6 +2298,12 @@
     // Music segments that must be listed before jumping to music, so the player isn't left at the live edge with an empty buffer.
     // 1 = resume as early as possible, but expect a short stall about one segment later.
     const RADIO_MIN_MUSIC_SEGMENTS_BEFORE_RESUME = 1;
+    const RADIO_AD_HOLD_RETRY_MS = 2000; // how often to re-fetch a playlist that only has ads
+    const RADIO_MIN_MUSIC_SEGMENTS_TO_RELEASE = 1; // raise to 2 for a bigger buffer cushion at the cost of a later start
+    const HLS_LEVEL_PLAYLIST_CONTEXT_TYPE = 'level';
+    const HLS_MEDIA_SEQUENCE_TAG = '#EXT-X-MEDIA-SEQUENCE:';
+    const HLS_DISCONTINUITY_TAG = '#EXT-X-DISCONTINUITY';
+    const HLS_SEGMENT_ONLY_TAG_PREFIXES = ['#EXTINF', '#EXT-X-PROGRAM-DATE-TIME', '#EXT-X-BYTERANGE']; // dropped together with their segment
     const AD_SKIP_ACTION = { JUMP_TO_MUSIC: 'jump', WAIT: 'wait', RELOAD: 'reload', CARRY_ON: 'carry-on' };
     const BLOCK_PRE_ROLL_ADS_STORAGE_KEY = 'blockPreRollAds';
     // Ads and music are served from the same host, so match on the ad path. From your Network tab, ad segments are
@@ -2488,6 +2494,137 @@
       return data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR && Boolean(data.frag) && isAdSegmentUrl(data.frag.url);
     }
 
+    // ---------- Playlist ad filtering (pLoader) ----------
+
+    // Remembers which original segment numbers were ads, so renumbering stays identical on every refresh.
+    function createAdSegmentTracker() {
+      return { adSequenceNumbers: new Set(), lastWindowStart: 0 };
+    }
+
+    function countTrackedAdsBefore(tracker, sequenceNumber) {
+      let adCount = 0;
+      tracker.adSequenceNumbers.forEach((adSequenceNumber) => { if (adSequenceNumber < sequenceNumber) adCount += 1; });
+      return adCount;
+    }
+
+    // Drops every ad segment from a media playlist and renumbers MEDIA-SEQUENCE to match.
+    // Discontinuity tags are always kept so hls.js's discontinuity counting stays the same as the server's.
+    function removeAdSegmentsFromPlaylist(playlistText, tracker) {
+      const lines = playlistText.split(/\r?\n/);
+      const mediaSequenceLine = lines.find((line) => line.startsWith(HLS_MEDIA_SEQUENCE_TAG));
+      const originalMediaSequence = mediaSequenceLine ? Number(mediaSequenceLine.slice(HLS_MEDIA_SEQUENCE_TAG.length)) : 0;
+
+      if (originalMediaSequence < tracker.lastWindowStart) tracker.adSequenceNumbers.clear(); // numbering restarted, so it's a new session
+      tracker.lastWindowStart = originalMediaSequence;
+      const adsBeforeWindowCount = countTrackedAdsBefore(tracker, originalMediaSequence);
+
+      const outputLines = [];
+      let pendingSegmentTags = []; // tags that belong to the next segment URL
+      let segmentIndex = 0;
+      let adSegmentCount = 0;
+      let musicSegmentCount = 0;
+      let isLastSegmentAd = false;
+
+      lines.forEach((line) => {
+        const trimmedLine = line.trim();
+        if (trimmedLine.startsWith(HLS_MEDIA_SEQUENCE_TAG)) {
+          outputLines.push(`${HLS_MEDIA_SEQUENCE_TAG}${originalMediaSequence - adsBeforeWindowCount}`);
+        } else if (HLS_SEGMENT_ONLY_TAG_PREFIXES.some((prefix) => trimmedLine.startsWith(prefix))) {
+          pendingSegmentTags.push(line);
+        } else if (trimmedLine === '' || trimmedLine.startsWith('#')) {
+          outputLines.push(line); // header tags, discontinuities and everything else pass through untouched
+        } else { // a segment URL
+          const originalSequenceNumber = originalMediaSequence + segmentIndex;
+          segmentIndex += 1;
+          isLastSegmentAd = isAdSegmentUrl(trimmedLine);
+          if (isLastSegmentAd) {
+            tracker.adSequenceNumbers.add(originalSequenceNumber);
+            adSegmentCount += 1;
+          } else {
+            outputLines.push(...pendingSegmentTags, line);
+            musicSegmentCount += 1;
+          }
+          pendingSegmentTags = [];
+        }
+      });
+      return { playlistText: outputLines.join('\n'), adSegmentCount, musicSegmentCount, isLastSegmentAd };
+    }
+
+    // Single place that updates the "ad break" state shown in the UI and watched by the stall detector.
+    function setAdSkipInProgress(isInProgress) {
+      if (isInProgress === isAdBreakBlocked) return;
+      isAdBreakBlocked = isInProgress;
+      if (isInProgress) {
+        radioAdSkipSource = AD_BLOCK_SOURCE.TOGGLE;
+        radioAdSkipStartedAtMs ??= Date.now();
+        showPreRollSkipStatus();
+      } else {
+        radioAdSkipStartedAtMs = null;
+        radioAdSkipSource = null;
+        if (!isRadioStreaming) radioStatusMessageElement.textContent = 'Connecting...';
+      }
+      renderLiveNowPlaying();
+    }
+
+    // Level playlists are filtered before hls.js sees them. When a playlist has ads but too little music,
+    // it is re-fetched (with a fresh loader, since hls.js loaders are single-use) until enough music is listed.
+    // Built on demand because the Hls class only exists once the hls.js script has loaded.
+    function createAdFilteringPlaylistLoader() {
+      const DefaultPlaylistLoader = Hls.DefaultConfig.loader;
+      const adSegmentTracker = createAdSegmentTracker(); // one per Hls instance, so a new stream starts with clean numbering
+
+      return class AdFilteringPlaylistLoader extends DefaultPlaylistLoader {
+        constructor(hlsConfig) {
+          super(hlsConfig);
+          this.hlsConfig = hlsConfig;
+          this.retryTimerId = null;
+          this.retryLoader = null;
+          this.isStopped = false;
+        }
+
+        load(context, loaderConfig, callbacks) {
+          if (context.type !== HLS_LEVEL_PLAYLIST_CONTEXT_TYPE) {
+            super.load(context, loaderConfig, callbacks); // the master playlist passes through untouched
+            return;
+          }
+
+          const handleSuccess = (response, stats, loadedContext, networkDetails) => {
+            if (this.isStopped) return;
+            const filtered = removeAdSegmentsFromPlaylist(response.data, adSegmentTracker);
+            const shouldHold = filtered.adSegmentCount > 0 && filtered.musicSegmentCount < RADIO_MIN_MUSIC_SEGMENTS_TO_RELEASE;
+            setAdSkipInProgress(shouldHold || filtered.isLastSegmentAd); // a trailing ad means the break is still running
+
+            if (shouldHold) {
+              this.retryTimerId = setTimeout(() => {
+                this.retryLoader = new DefaultPlaylistLoader(this.hlsConfig);
+                this.retryLoader.load(context, loaderConfig, { ...callbacks, onSuccess: handleSuccess });
+              }, RADIO_AD_HOLD_RETRY_MS);
+              return;
+            }
+            callbacks.onSuccess({ ...response, data: filtered.playlistText }, stats, loadedContext, networkDetails);
+          };
+          super.load(context, loaderConfig, { ...callbacks, onSuccess: handleSuccess });
+        }
+
+        stopRetrying() {
+          this.isStopped = true;
+          clearTimeout(this.retryTimerId);
+        }
+
+        abort() {
+          this.stopRetrying();
+          this.retryLoader?.abort();
+          super.abort();
+        }
+
+        destroy() {
+          this.stopRetrying();
+          this.retryLoader?.destroy();
+          super.destroy();
+        }
+      };
+    }
+
     // hls.js first: it handles audio-only HLS in every browser with Media Source support.
     // Native HLS is the fallback (iPhones without Media Source support), because some browsers
     // claim native support but fail on audio-only streams.
@@ -2496,7 +2633,10 @@
     
       if (window.Hls && Hls.isSupported()) {
         const hlsConfig = { fragLoadPolicy: RADIO_FRAGMENT_LOAD_POLICY };
-        if (isPreRollBlockingOn()) hlsConfig.fLoader = createAdBlockingFragmentLoader();
+        if (isPreRollBlockingOn()) {
+          hlsConfig.pLoader = createAdFilteringPlaylistLoader();
+          hlsConfig.fLoader = createAdBlockingFragmentLoader(); // safety net, only used if an ad URL ever slips through
+        }
         radioHls = new Hls(hlsConfig);
         radioHls.on(Hls.Events.FRAG_PARSING_METADATA, (event, data) => handleStreamId3(data.samples));
         radioHls.on(Hls.Events.FRAG_CHANGED, (event, data) => {
