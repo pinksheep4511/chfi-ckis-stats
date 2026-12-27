@@ -2300,6 +2300,8 @@
     const RADIO_MIN_MUSIC_SEGMENTS_BEFORE_RESUME = 1;
     const RADIO_AD_HOLD_RETRY_MS = 2000; // how often to re-fetch a playlist that only has ads
     const RADIO_DRY_BUFFER_SECONDS = 1; // the audio counts as "waiting for music" when less than this is buffered ahead
+    const RADIO_BREAK_RELOAD_BUFFER_SECONDS = 2; // reload into a fresh session once this little audio is left during a mid-stream ad break
+    const RADIO_MIN_MS_BETWEEN_BREAK_RELOADS = 20 * 1000; // stops a reload loop if the new session is also in a break
     const RADIO_MIN_MUSIC_SEGMENTS_TO_RELEASE = 1; // raise to 2 for a bigger buffer cushion at the cost of a later start
     const HLS_LEVEL_PLAYLIST_CONTEXT_TYPE = 'level';
     const HLS_MEDIA_SEQUENCE_TAG = '#EXT-X-MEDIA-SEQUENCE:';
@@ -2354,6 +2356,7 @@
     let radioLastAudioProgressAtMs = Date.now();
     let radioLastStallRestartAtMs = 0;
     let radioStallRestartCount = 0;
+    let radioLastBreakReloadAtMs = 0;
 
     function setRadioPlaying(isPlaying) {
       isRadioPlaying = isPlaying;
@@ -2767,6 +2770,7 @@
         && nowMs - radioAdSkipStartedAtMs < RADIO_MAX_AD_SKIP_DURATION_MS; // bounded, so a stuck skip can't disable the watchdog forever
       if (isSkippingAdBreak) {
         radioLastAudioProgressAtMs = nowMs; // silence during a blocked break is expected, and the timer restarts from here once music returns
+        reloadStreamIfBreakHasDrainedBuffer(nowMs);
         return;
       }
       if (audioTime !== radioLastAudioTime) {
@@ -2887,10 +2891,24 @@
       return audibleTimeMs <= trackEndMs ? latestStartedTrack : null; // null once the song is over (talk, jingle or ads)
     }
 
-    function isAudioRunningDry() {
+    function getBufferedAheadSeconds() {
       const bufferedRanges = radioAudioElement.buffered;
-      if (bufferedRanges.length === 0) return true;
-      return bufferedRanges.end(bufferedRanges.length - 1) - radioAudioElement.currentTime < RADIO_DRY_BUFFER_SECONDS;
+      if (bufferedRanges.length === 0) return 0;
+      return bufferedRanges.end(bufferedRanges.length - 1) - radioAudioElement.currentTime;
+    }
+    
+    function isAudioRunningDry() {
+      return getBufferedAheadSeconds() < RADIO_DRY_BUFFER_SECONDS;
+    }
+    
+    // A fresh session joins the live music past the break, and the playlist filter strips its pre-roll,
+    // so a reload is much shorter than waiting out the break. Only runs once music has played (see the guard in checkForStalledRadio).
+    function reloadStreamIfBreakHasDrainedBuffer(nowMs) {
+      if (nowMs - radioLastBreakReloadAtMs < RADIO_MIN_MS_BETWEEN_BREAK_RELOADS) return;
+      if (getBufferedAheadSeconds() >= RADIO_BREAK_RELOAD_BUFFER_SECONDS) return;
+      radioLastBreakReloadAtMs = nowMs;
+      console.log('Mid-stream ad break drained the buffer, reloading into a fresh session');
+      startRadio();
     }
 
     function renderLiveNowPlaying() {
