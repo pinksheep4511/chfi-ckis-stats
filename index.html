@@ -2299,6 +2299,7 @@
     // 1 = resume as early as possible, but expect a short stall about one segment later.
     const RADIO_MIN_MUSIC_SEGMENTS_BEFORE_RESUME = 1;
     const RADIO_AD_HOLD_RETRY_MS = 2000; // how often to re-fetch a playlist that only has ads
+    const RADIO_DRY_BUFFER_SECONDS = 1; // the audio counts as "waiting for music" when less than this is buffered ahead
     const RADIO_MIN_MUSIC_SEGMENTS_TO_RELEASE = 1; // raise to 2 for a bigger buffer cushion at the cost of a later start
     const HLS_LEVEL_PLAYLIST_CONTEXT_TYPE = 'level';
     const HLS_MEDIA_SEQUENCE_TAG = '#EXT-X-MEDIA-SEQUENCE:';
@@ -2557,8 +2558,11 @@
       if (isInProgress) {
         radioAdSkipSource = AD_BLOCK_SOURCE.TOGGLE;
         radioAdSkipStartedAtMs ??= Date.now();
-        showPreRollSkipStatus();
+        if (!isRadioStreaming) showPreRollSkipStatus(); // mid-stream breaks are shown in the Now playing card instead
       } else {
+        if (radioAdSkipStartedAtMs !== null) {
+          console.log(`Ad skip ended after ${((Date.now() - radioAdSkipStartedAtMs) / 1000).toFixed(1)}s (music already played: ${isRadioStreaming})`);
+        }
         radioAdSkipStartedAtMs = null;
         radioAdSkipSource = null;
         if (!isRadioStreaming) radioStatusMessageElement.textContent = 'Connecting...';
@@ -2883,18 +2887,25 @@
       return audibleTimeMs <= trackEndMs ? latestStartedTrack : null; // null once the song is over (talk, jingle or ads)
     }
 
+    function isAudioRunningDry() {
+      const bufferedRanges = radioAudioElement.buffered;
+      if (bufferedRanges.length === 0) return true;
+      return bufferedRanges.end(bufferedRanges.length - 1) - radioAudioElement.currentTime < RADIO_DRY_BUFFER_SECONDS;
+    }
+
     function renderLiveNowPlaying() {
-      const isAdBreakShown = isAdBreakAudible || isAdFragmentPlaying || isAdBreakBlocked;
+      const isWaitingForMusic = isAdBreakBlocked && isAudioRunningDry();
+      const isAdBreakShown = isAdBreakAudible || isAdFragmentPlaying || isWaitingForMusic;
       if (!isAdBreakShown && liveFeedTracks.length === 0) return; // still waiting for the first feed response
       const audibleTrack = isAdBreakShown ? null : findAudibleFeedTrack();
-      const displayKey = isAdBreakBlocked ? 'ad-break-blocked'
+      const displayKey = isWaitingForMusic ? 'ad-break-blocked'
         : isAdBreakShown ? 'ad-break'
         : audibleTrack ? `track-${audibleTrack.id}` : 'on-air';
       if (displayKey === shownLiveDisplayKey) return; // nothing changed, so leave the card alone
       shownLiveDisplayKey = displayKey;
 
       radioNowPlayingElement.replaceChildren();
-      if (isAdBreakBlocked) {
+      if (isWaitingForMusic) {
         radioNowPlayingElement.textContent = 'Ad break (blocked, waiting for music)';
       } else if (isAdBreakShown) {
         radioNowPlayingElement.textContent = 'Ad break';
