@@ -126,7 +126,7 @@ async function loadStationEntries(station, selectedDateLabels, dayCount) {
 
     if (trackIndex % MATCH_YIELD_INTERVAL === 0) {
       //setStatus(`Matching ${station.callSign} songs... (${trackIndex}/${tracksToMatch.length})`);
-      setStatus(`Matching songs... (${Math.floor((trackIndex + 1) * 100 / tracksToMatch.length)}%)`);
+      setStatus(`Matching ${station.callSign} songs... (${Math.floor((trackIndex + 1) * 100 / tracksToMatch.length)}%)`);
       await yieldToBrowser();
     }
   }
